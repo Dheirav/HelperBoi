@@ -1,7 +1,38 @@
 # 🤖 HelperBoi: Your Local AI Assistant  
-*Version: v0.1-planning-complete*
+*Status: pre-release, no tagged version. The current state is in NEXT.md.*
 
 A modular, privacy-respecting, performance-optimized personal AI assistant built for creators, coders, students, and lifelong learners. Designed to evolve with your interests — from Obsidian notes to dev projects, voice control, automation, calendar integration, and more.
+
+---
+
+## What the code does today
+
+This section is current. The feature list further down is the original one and was
+not re-checked line by line, so treat its "Full" marks as claims, not results.
+`NEXT.md` is the live handover.
+
+- **Name.** The project was called Jarvis until 2026-11-18. Strings were renamed,
+  the wake word was kept.
+- **Platform.** Developed and tested under WSL2. Native Windows has not been tested,
+  and the only CI run never started (see NEXT.md), so it is not evidence either way.
+- **PyTorch is optional.** `vector_search` uses sentence-transformers when installed
+  and TF-IDF otherwise, so a plain install stays small.
+- **Agent loop.** `modules/agent_loop.py` runs a ReAct loop (Thought, Action, Action
+  Input) against a local Ollama model, capped at 5 steps by default. Known issue: it
+  treats any reply containing "final answer" as finished, even when the reply also
+  asked for a tool.
+- **Retrieval.** `vector_search` is wired into the CLI, and `rag_context` prepends
+  retrieved notes and assistant memory to prompts on the CLI fallback path and for
+  text-writing requests in `skill_builder`. The agent loop does not use it.
+- **Skill builder.** When no tool matches, `skill_builder` asks the model to write a
+  skill, checks that it compiles and defines `run(input_text)`, writes a draft under
+  `scratch/`, and registers it into `skills/` only after the user types y. The check
+  is syntax and entry point only. It is not a safety audit, which is why the approval
+  prompt exists.
+- **Evaluation.** `docs/EVAL.md` and `eval/tasks.json` (28 tasks) are a
+  preregistration: thresholds were written before any run and frozen at commit
+  `2262457`. There is no runner yet and there are no results, so no reliability number
+  for any model exists.
 
 ---
 
@@ -211,11 +242,7 @@ HelperBoi/
 
 ## 🛣️ What's Next
 
-- 🛠️ Step-by-step setup guide (coming next)
-- 🔧 Initial scaffolding: config, memory, CLI, model runner
-- 🚀 First feature module: note cleanup + summarization
-- 🧠 Integration with persistent memory
-- 🌐 Optional: Git + Calendar sync setup
+The scaffolding, the first feature modules and persistent memory exist already. The next step is M1 (typed tool registry, permission broker with undo, path guard, evaluation runner). See NEXT.md.
 
 ## Dynamic Timeout and Progress
 - LLM requests now use a dynamic timeout based on input size (30s base + 10s per 500 chars, up to 600s).

@@ -1,6 +1,6 @@
 # HelperBoi: current state and plan
 
-Live handover. Last updated 2026-11-18. The README is still mostly the old feature list. Read this first, then `docs/DESIGN.md`.
+Live handover. Last updated 2026-11-29. The README has a current-state section at the top, but its feature list below that is still the old one and was not re-verified. Read this first, then `docs/DESIGN.md`.
 
 ## What this is
 
@@ -15,7 +15,7 @@ Portfolio first. Open source if it holds up. Success means a stranger installs i
 | Repo | clone of HelperBoi with history, in `~/Code/HelperBoi` (renamed from Jarvis on 2026-11-18, strings renamed too, wake word kept). Remote `helperboi` points at GitHub `Dheirav/HelperBoi`. `main` has no upstream (removed 2026-11-18, because a clone had left it tracking the remote), so a push has to name its target. Pushed on 2026-11-18 at about 01:50 IST (fast-forward `400f09d..32f5d04`, no force), with the user's approval. The GitHub repo is PUBLIC. Its `main` had one commit we lacked (`400f09d`, a one-line README change), merged in as `53e526b`, not rebased, so the freeze hash below stays valid. Later pushes need the user's approval each time. |
 | Commits (oldest first) | `41888fa` WSL port, `eb83325` rename and optional PyTorch, `2262457` design docs (the frozen content), `9161083` freeze record, `7e4a88b` CI workflow, 53e526b merge of remote main. After the rename: 174 adversarial tests pass (109 s), 24 platform tests pass. |
 | Evaluation freeze | version 1 of `docs/EVAL.md` and `eval/tasks.json` is frozen at `2262457`. Verify with `git diff 2262457 HEAD -- docs/EVAL.md eval/tasks.json` (two lines). |
-| CI | `.github/workflows/ci.yml` runs both suites on windows-latest and ubuntu-latest. **It ran once and tested nothing:** 01:53 IST on 2026-11-18 (20:23 UTC on 2026-11-17), both jobs ended after 2 seconds with 0 steps. GitHub's annotation: "The job was not started because your account is locked due to a billing issue." That is the user's GitHub account, not the code. Run: github.com/Dheirav/HelperBoi/actions/runs/44168819796. The YAML parses. |
+| CI | `.github/workflows/ci.yml` is written to run both suites on windows-latest and ubuntu-latest, but **it has not produced a result, so it is not evidence that anything passes or fails.** It ran once and tested nothing: 01:53 IST on 2026-11-18 (20:23 UTC on 2026-11-17), both jobs ended after 2 seconds with 0 steps (commit `1478f7d` records this). GitHub's annotation: "The job was not started because your account is locked due to a billing issue." That is the user's GitHub account, not the code. Run: github.com/Dheirav/HelperBoi/actions/runs/44168819796. The YAML parses. |
 | Windows native | NOT tested. The Windows branches of `modules/platform_compat.py` ran only with patched flags and through the original HelperBoi code. |
 | Planning documents | `docs/DESIGN.md`, `docs/EVAL.md`, `docs/THREAT-MODEL.md`, `docs/MODELS.md`, `docs/QUIZ.md`, `eval/tasks.json`, this file. See `git log` for the commits and the freeze record. |
 | Code for the redesign | none yet. M1 is the first code. |
@@ -35,6 +35,10 @@ Portfolio first. Open source if it holds up. Success means a stranger installs i
 M1: the typed tool registry, the permission broker with undo, the unified path guard, the `files` skill, and an evaluation runner validated with a scripted fake model. The first tests to add are the Windows path cases in docs/THREAT-MODEL.md (junctions, alternate data streams, reserved names, 8.3 names). The runner needs a progress reader (done out of total, elapsed, ETA from the measured rate) before it is first run.
 
 Pending, needs the user: clear the billing lock on the GitHub account (Settings, Billing and plans), then re-run the workflow (`gh run rerun 44168819796 --repo Dheirav/HelperBoi` or the Actions tab). Or run the tests once by hand with the Windows Python (C:\\Python313) in the meantime. Until one of those happens, Windows native is untested and must not be claimed.
+
+## Known issues in the code (open, not fixed)
+
+- `modules/agent_loop.py` line 119 ends the ReAct loop when the action is "final answer" **or when the reply contains the words "final answer" anywhere**, even if the same reply asked for a tool. So a step that reasons "I will give a final answer after reading the file" stops before the file is read, and the returned text is the whole reply or its Action Input. Found in the audit and still present on 2026-11-29. It matters for the evaluation, because a runner built on this loop would score early stops as model failures. Fix before M1 uses the loop: match on the parsed Action only.
 
 ## Findings kept from earlier work
 
