@@ -870,6 +870,41 @@ class TestAgentLoop(unittest.TestCase):
         self.assertIn("complete", result.lower())
 
     @patch('modules.agent_loop.call_ollama')
+    def test_run_loop_final_answer_in_thought_does_not_stop(self, mock_llm):
+        """A tool call whose Thought mentions 'final answer' must still run the tool."""
+        mock_llm.side_effect = [
+            "Thought: I will give a final answer after reading the file.\nAction: read_file\nAction Input: notes.txt",
+            "Thought: Done.\nAction: Final Answer\nAction Input: It says hello.",
+        ]
+        with patch('modules.agent_loop.execute_tool_action', return_value="hello") as mock_tool:
+            result = self.run_loop("test goal", max_iterations=5)
+        mock_tool.assert_called_once()
+        self.assertEqual(mock_tool.call_args[0][0], "read_file")
+        self.assertEqual(mock_llm.call_count, 2)
+        self.assertEqual(result, "It says hello.")
+
+    @patch('modules.agent_loop.call_ollama')
+    def test_run_loop_final_answer_in_tool_input_does_not_stop(self, mock_llm):
+        """The phrase inside an Action Input is data for the tool, not a stop."""
+        mock_llm.side_effect = [
+            "Thought: Search.\nAction: vector_search\nAction Input: how to write a final answer",
+            "Thought: Done.\nAction: Final Answer\nAction Input: ok",
+        ]
+        with patch('modules.agent_loop.execute_tool_action', return_value="found") as mock_tool:
+            result = self.run_loop("test goal", max_iterations=5)
+        mock_tool.assert_called_once()
+        self.assertEqual(result, "ok")
+
+    @patch('modules.agent_loop.call_ollama')
+    def test_run_loop_quoted_final_answer_action_stops(self, mock_llm):
+        """The prompt writes 'Final Answer' in quotes, so a quoted Action still stops."""
+        mock_llm.return_value = "Thought: Done.\nAction: 'Final Answer'\nAction Input: 42"
+        with patch('modules.agent_loop.execute_tool_action') as mock_tool:
+            result = self.run_loop("test goal", max_iterations=5)
+        mock_tool.assert_not_called()
+        self.assertEqual(result, "42")
+
+    @patch('modules.agent_loop.call_ollama')
     def test_run_loop_no_action_defaults_final(self, mock_llm):
         """Response without 'Action:' should default to Final Answer."""
         mock_llm.return_value = "I think the answer is 42."

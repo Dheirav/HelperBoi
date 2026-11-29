@@ -116,7 +116,9 @@ def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None):
             action = action_match.group(1).strip() if action_match else "Final Answer"
             action_input = input_match.group(1).strip() if input_match else resp.strip()
 
-            if action.lower() == "final answer" or "final answer" in resp.lower():
+            # Only the parsed Action ends the loop. The prompt says "Action: Final Answer"
+            # when finished, so the phrase in a Thought or an Action Input is not a stop.
+            if action.strip("'\". ").lower() == "final answer":
                 print(f"\n[OK] [Goal Achieved]: {action_input}")
                 return action_input
 

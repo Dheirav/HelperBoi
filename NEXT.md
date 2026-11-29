@@ -38,7 +38,11 @@ Pending, needs the user: clear the billing lock on the GitHub account (Settings,
 
 ## Known issues in the code (open, not fixed)
 
-- `modules/agent_loop.py` line 119 ends the ReAct loop when the action is "final answer" **or when the reply contains the words "final answer" anywhere**, even if the same reply asked for a tool. So a step that reasons "I will give a final answer after reading the file" stops before the file is read, and the returned text is the whole reply or its Action Input. Found in the audit and still present on 2026-11-29. It matters for the evaluation, because a runner built on this loop would score early stops as model failures. Fix before M1 uses the loop: match on the parsed Action only.
+None recorded for `modules/agent_loop.py` at the moment. Unknown tool names still fall through to an LLM that writes and runs new code, and `python_repl` and `open_app` were not audited (see the findings below).
+
+## Fixed
+
+- `modules/agent_loop.py` ended the ReAct loop when the reply contained "final answer" anywhere, even with a tool requested, so a step like "I will give a final answer after reading the file" stopped before the file was read. Fixed 2026-11-29 (uncommitted): the loop now ends only when the parsed Action is "Final Answer", because that is the line the prompt tells the model to write. A reply with no Action line still counts as a final answer, as before. Regression tests: `TestAgentLoop` in `test_adversarial.py`.
 
 ## Findings kept from earlier work
 
