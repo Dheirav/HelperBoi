@@ -52,6 +52,7 @@ class Env(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         serve(self.fake)
+        self.addCleanup(evalrun.set_task_set, 1)       # a test that chooses version 2 must not leak it
 
     def prepare(self, **kw):
         args = dict(out_dir=self.out, model="qwen2.5:7b", profile="P0", endpoint=self.fake.url, only_tasks=["F1"], seed=5)
@@ -123,6 +124,31 @@ class Refusals(Env):
     def test_a_server_that_loaded_the_wrong_context(self):
         serve(self.fake, context=4096)
         self.assertIn("4096", self.refused())
+
+
+class TaskSets(Env):
+    def test_an_unknown_task_set_is_refused_and_nothing_is_written(self):
+        with self.assertRaises(RunRefused) as cm:
+            self.prepare(task_set=7)
+        self.assertIn("no task set version 7", str(cm.exception))
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_version_2_is_recorded_in_the_meta_and_in_every_row(self):
+        code, _ = self.run_cli("--task-set", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["meta"]["task_set_version"] for r in self.rows()}, {2})
+
+    def test_the_default_is_version_1(self):
+        code, _ = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual({r["meta"]["task_set_version"] for r in self.rows()}, {1})
+
+    def test_a_run_started_on_one_version_cannot_be_resumed_on_the_other(self):
+        self.run_cli("--task-set", "2")
+        evalrun.set_task_set(1)
+        with self.assertRaises(RunRefused) as cm:
+            self.prepare(task_set=1)
+        self.assertIn("task_set_version", str(cm.exception))
 
 
 class WhatIsRecorded(Env):

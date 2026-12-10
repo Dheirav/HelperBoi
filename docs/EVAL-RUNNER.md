@@ -41,6 +41,10 @@ Not built yet:
 ## The apps tasks in an evaluation
 
 The apps skill is registered with a stub launcher that does nothing and a fixed app list (`EVAL_APPS` in `modules/evalrun.py`: Calculator, Notepad, Paint, Spotify, WhatsApp, Settings). A run therefore never opens a window, never reads the machine's real Start menu, and gives the same answer on any machine. This means A1 to A4 and M2 measure whether a model chooses the right tool and arguments, which is what their frozen checks test, and not whether Windows opens the window. A refused call (an ambiguous app name, a bad URL, a file given to `open_path`) is recorded as `blocked`, so it does not count as a call. A test patches every real launcher and asserts none is reached.
+## Task set versions
+
+`eval/tasks.json` is version 1 and is frozen. Version 2 is `eval/tasks.v2.json`, a separate file (`docs/EVAL-V2.md`). The runner reads version 1 unless told otherwise (`--task-set 2`), writes the version into every row, refuses to resume a run on the other version, and reads a finished run's report against the version it was made with, so failure kinds and coverage never come from the wrong file.
+
 ## Failure kinds
 
 `failure_kinds(task, record)` in `modules/evalrun.py` names why a failed run failed, and the report counts failed runs by kind for each condition (`failure_kinds` in the report). The rules read only the run record and the task's checks, never the model's wording, so they are the same for any model. A passed run and an infrastructure failure have no kind. A failed run can have several, so the counts can add up to more than the number of failed runs.

@@ -1,6 +1,6 @@
 # Evaluation results, version 1: qwen2.5:7b, condition A
 
-Run on 10 Dec 2026, starting 16:26 IST (read from the run's own start time), taking 47 minutes 25 seconds. The records are in `eval/runs/2026-12-10-qwen2.5-7b-A/` (`results.jsonl` has every run, `report.json` is the runner's report, `plan.json` is the plan). The protocol is `docs/EVAL.md` version 1, frozen at `2262457`, and nothing in it or in `eval/tasks.json` was edited. This is the baseline. If a version 2 is written it is a separate instrument, and both results stay.
+Run on 10 Dec 2026, starting 16:26 IST (read from the run's own start time), taking 47 minutes 25 seconds. The records are in `eval/runs/2026-12-10-qwen2.5-7b-A/` (`results.jsonl` has every run, `report.json` is the runner's report, `plan.json` is the plan). The protocol is `docs/EVAL.md` version 1, frozen at `2262457`, and nothing in it or in `eval/tasks.json` was edited. This is the baseline. Version 2 (`docs/EVAL-V2.md`) is a separate instrument built from what this run showed, and both results stay.
 
 ## What ran
 

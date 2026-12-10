@@ -7,7 +7,7 @@ modules/ollama_chat.py, which `run` uses.
 Command line:
     python -m modules.evalrun dryrun DIR        run the oracle over every runnable task, to see it work
     python -m modules.evalrun run DIR --model NAME --profile P0 [--host URL] [--conditions A] [--runs 3]
-                                      [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT]
+                                      [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT] [--task-set 1|2]
     python -m modules.evalrun progress DIR [--watch]
     python -m modules.evalrun report DIR
 
@@ -46,7 +46,10 @@ from skills.notes.tools import register as _register_notes
 from skills.quiz.tools import register as _register_quiz
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-TASKS_PATH = os.path.join(ROOT, "eval", "tasks.json")
+TASKS_PATH = os.path.join(ROOT, "eval", "tasks.json")      # version 1, frozen, never edited
+# Each version of the task set is its own file, because a version never edits the one before (docs/EVAL.md).
+TASK_FILES = {1: "tasks.json", 2: "tasks.v2.json"}
+_task_set = {"version": 1}
 from skills.apps.tools import AppEntry, register as _register_apps_skill  # noqa: E402
 
 # The apps skill is registered with a stub launcher and a fixed Start menu, so an evaluation run opens nothing
@@ -131,9 +134,18 @@ class ScriptedModel:
 _cache = {}
 
 
+def set_task_set(version):
+    """Choose which version of the task set load_eval reads. Version 1 is the default, so nothing changes for a
+    caller that does not ask."""
+    if version not in TASK_FILES:
+        raise ValueError(f"there is no task set version {version!r}; known: {sorted(TASK_FILES)}")
+    _task_set["version"] = version
+    _cache.pop("eval", None)
+
+
 def load_eval():
     if "eval" not in _cache:
-        with open(TASKS_PATH, encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "eval", TASK_FILES[_task_set["version"]]), encoding="utf-8") as f:
             _cache["eval"] = json.load(f)
     return _cache["eval"]
 
@@ -490,9 +502,21 @@ def _failure_counts(recs, tasks_by_id):
 
 
 def report(out_dir):
+    """The report for a finished run, read against the task set the run was made with (recorded in its rows)."""
+    rows = _read_rows(out_dir)
+    version = next((r["meta"]["task_set_version"] for r in rows if r.get("meta") and "task_set_version" in r["meta"]), None)
+    before = _task_set["version"]
+    if version is not None:
+        set_task_set(version)
+    try:
+        return _report(out_dir, rows)
+    finally:
+        set_task_set(before)
+
+
+def _report(out_dir, rows):
     with open(os.path.join(out_dir, "plan.json"), encoding="utf-8") as f:
         plan = json.load(f)
-    rows = _read_rows(out_dir)
     scored = _scored(rows)
     total = len(plan["items"])
     if len(scored) < total:
@@ -599,11 +623,17 @@ IDENTITY = ("model", "model_digest", "ollama_version", "quantization", "num_ctx"
 
 
 def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=3, seed=None, only_tasks=None,
-                allow_dirty=False, note=None, client=None):
+                allow_dirty=False, note=None, client=None, task_set=None):
     """Everything that can be checked before the first scored run, and nothing is written until it passes.
+    `task_set` picks the version of eval/tasks*.json (default: the one already chosen, which is version 1).
     Returns (plan, meta, tasks, client). Raises RunRefused with the reason."""
     from modules.llm_client import LLMError
     from modules.ollama_chat import OllamaChat
+    if task_set is not None:
+        try:
+            set_task_set(task_set)
+        except ValueError as e:
+            raise RunRefused(str(e))
 
     if not model:
         raise RunRefused("name the model with --model")
@@ -660,12 +690,13 @@ def _run(argv):
     ap.add_argument("--tasks", default=None, help="comma separated task ids, for a smoke run; a subset is never a full run")
     ap.add_argument("--allow-dirty", action="store_true")
     ap.add_argument("--note", default=None)
+    ap.add_argument("--task-set", type=int, default=1, help="version of the task set: 1 (frozen baseline) or 2")
     a = ap.parse_args(argv)
     try:
         plan, meta, tasks, client = prepare_run(
             a.out, a.model, a.profile, endpoint=a.host, conditions=[c.strip() for c in a.conditions.split(",") if c.strip()],
             runs=a.runs, seed=a.seed, only_tasks=[t.strip() for t in a.tasks.split(",")] if a.tasks else None,
-            allow_dirty=a.allow_dirty, note=a.note)
+            allow_dirty=a.allow_dirty, note=a.note, task_set=a.task_set)
     except RunRefused as e:
         print(f"not started: {e}")
         return 2

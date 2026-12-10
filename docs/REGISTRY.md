@@ -96,7 +96,7 @@ Every model call goes through one function, `Broker.call(name, args)`, in this o
 
 ## 5. The first skill and the apps fix
 
-`files` ships six tools. `list_dir`, `read_file` and `search_text` are tier 0. `write_file` and `move_file` are tier 1 with undo, and `move_file` declares both paths. `delete_file` is tier 3. `read_file` and `search_text` set `untrusted_output`.
+`files` ships eight tools (six at first, and `append_file` and `replace_in_file` were added after the first full run, see `docs/RESULTS-V1.md`). `list_dir`, `read_file` and `search_text` are tier 0. `write_file`, `append_file`, `replace_in_file` and `move_file` are tier 1 with undo, and `move_file` declares both paths. `delete_file` is tier 3. `read_file` and `search_text` set `untrusted_output`.
 
 `open_app` needs its own fix, because problem 4 above is a hole and not a missing feature. My proposal, for the `apps` skill after `files`:
 

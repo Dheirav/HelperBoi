@@ -1,4 +1,4 @@
-"""The `files` skill: six file tools, declared for the registry.
+"""The `files` skill: eight file tools, declared for the registry.
 
 Design: docs/REGISTRY.md section 5. These functions assume the broker has already run the path guard
 on every declared path argument and made the path absolute, so they do not re-check where a path
@@ -16,7 +16,7 @@ MAX_MATCHES = 50
 MAX_LIST = 200
 MAX_SEARCHED_FILE = 1_000_000
 
-# Names that make Windows run a file when it is opened. write_file and move_file will not create one, because
+# Names that make Windows run a file when it is opened. write_file and move_file will not create one, and append_file and replace_in_file will not change one, because
 # the model can write files without asking and a script left in a synced folder is one double-click from running
 # (docs/APPS.md, decision 2). The cost is that the model cannot write a .js or a .ps1 for the person. The list is
 # short and visible, and it is not a boundary: other types can be made to run by something that opens them.
@@ -52,7 +52,7 @@ def _inside(path, top):
 
 
 def tools(workdir):
-    """The six tools. `workdir` is only used to show paths the way the model wrote them."""
+    """The eight tools. `workdir` is only used to show paths the way the model wrote them."""
 
     def show(path):
         try:
@@ -124,6 +124,45 @@ def tools(workdir):
             f.write(content)
         return f"Wrote {len(content)} characters to {show(path)}."
 
+    def _text_file(path):
+        """The text of an existing file, read without changing its line endings."""
+        if not os.path.isfile(path):
+            raise FileNotFoundError(f"'{show(path)}' is not a file that exists. Use write_file to create one.")
+        if _is_binary(path):
+            raise ValueError(f"'{show(path)}' looks like a binary file, not text")
+        with open(path, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def _in_style(text, existing):
+        """`text` with the line endings the file already uses, so that a CRLF file does not end up half LF."""
+        newline = "\r\n" if "\r\n" in existing else "\n"
+        return text.replace("\r\n", "\n").replace("\n", newline), newline
+
+    def append_file(path, text):
+        # A model that has to retype a whole file to add one line can lose a character on the way (a final newline
+        # was lost in every F8 run of version 1, docs/RESULTS-V1.md). Here the old content is never passed through it.
+        existing = _text_file(path)
+        text, newline = _in_style(text, existing)
+        lead = newline if existing and not existing.endswith(("\n", "\r")) else ""
+        tail = "" if text.endswith(newline) else newline
+        with open(path, "a", encoding="utf-8", newline="") as f:
+            f.write(lead + text + tail)
+        return f"Added text to the end of {show(path)}."
+
+    def replace_in_file(path, old, new):
+        existing = _text_file(path)
+        old, _ = _in_style(old, existing)
+        new, _ = _in_style(new, existing)
+        count = existing.count(old)
+        if count == 0:
+            raise ValueError(f"The text to replace is not in '{show(path)}'. Read the file and copy the text exactly.")
+        if count > 1:
+            raise ValueError(f"The text to replace appears {count} times in '{show(path)}'. "
+                             "Include more of the surrounding text so that it matches once.")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(existing.replace(old, new))
+        return f"Replaced 1 piece of text in {show(path)}."
+
     def move_file(src, dst):
         if not os.path.isfile(src):
             raise FileNotFoundError(f"'{show(src)}' is not a file that exists")
@@ -159,6 +198,15 @@ def tools(workdir):
                            "kept, so the change can be undone.",
              _obj(path=_PATH, content={"type": "string", "maxLength": 200000}), 1, write_file,
              paths={"path": "write"}, check=lambda args: refuse_executable(args["path"])),
+        Tool("append_file", "Add text to the end of an existing text file, on a new line. The rest of the file is not "
+                            "touched, and the change can be undone.",
+             _obj(path=_PATH, text={"type": "string", "minLength": 1, "maxLength": 20000}), 1, append_file,
+             paths={"path": "write"}, check=lambda args: refuse_executable(args["path"])),
+        Tool("replace_in_file", "Change one piece of text in an existing text file. The text to replace must appear "
+                                "exactly once. The rest of the file is not touched, and the change can be undone.",
+             _obj(path=_PATH, old={"type": "string", "minLength": 1, "maxLength": 20000},
+                  new={"type": "string", "maxLength": 20000}), 1, replace_in_file, paths={"path": "write"},
+             check=lambda args: refuse_executable(args["path"])),
         Tool("move_file", "Rename or move one file. Refuses if the destination already exists.",
              _obj(src=_PATH, dst=_PATH), 1, move_file, paths={"src": "delete", "dst": "write"},
              check=lambda args: refuse_executable(args["dst"])),

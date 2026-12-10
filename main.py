@@ -553,9 +553,9 @@ def main():
                 return f"[{'✅' if success else '❌'}] {msg}"
             elif intent == "multi_step_chain":
                 from modules.agent_loop import run_agent_loop
-                console.print("🤖 Launching Autonomous ReAct Tool Chain...")
+                console.print("🤖 Launching the tool-calling agent...")
                 final_ans = run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)
-                return f"\n[✅ ReAct Loop Result]:\n{final_ans}"
+                return f"\n[✅ Agent Result]:\n{final_ans}"
             elif intent in list_skills():
                 from modules.skill_engine import execute_skill
                 console.print(f"⚡ Executing custom skill '{intent}'...")

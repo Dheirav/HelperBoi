@@ -70,24 +70,27 @@ class Env(unittest.TestCase):
 
 
 class Declarations(Env):
-    def test_exactly_the_six_tools_exist_and_nothing_that_runs_commands(self):
+    def test_exactly_the_eight_tools_exist_and_nothing_that_runs_commands(self):
         self.assertEqual(self.reg.names(),
-                         ["delete_file", "list_dir", "move_file", "read_file", "search_text", "write_file"])
+                         ["append_file", "delete_file", "list_dir", "move_file", "read_file", "replace_in_file",
+                          "search_text", "write_file"])
         for banned in ("run_command", "python_repl", "shell", "exec", "eval"):
             self.assertIsNone(self.reg.get(banned))
 
     def test_tiers(self):
         tiers = {n: self.reg.get(n).tier for n in self.reg.names()}
         self.assertEqual(tiers, {"list_dir": 0, "read_file": 0, "search_text": 0,
-                                 "write_file": 1, "move_file": 1, "delete_file": 3})
+                                 "write_file": 1, "append_file": 1, "replace_in_file": 1, "move_file": 1,
+                                 "delete_file": 3})
 
     def test_text_that_came_from_files_taints_the_session(self):
         flags = {n: self.reg.get(n).untrusted_output for n in self.reg.names()}
         self.assertTrue(flags["read_file"] and flags["search_text"])
-        self.assertFalse(any(flags[n] for n in ("write_file", "move_file", "delete_file")))
+        self.assertFalse(any(flags[n] for n in ("write_file", "append_file", "replace_in_file", "move_file",
+                                                  "delete_file")))
 
     def test_schemas_export_for_the_model(self):
-        self.assertEqual(len(self.reg.export_schemas()), 6)
+        self.assertEqual(len(self.reg.export_schemas()), 8)
 
 
 class Reading(Env):
@@ -236,6 +239,129 @@ class Changing(Env):
     def test_delete_removes_one_file_never_a_folder(self):
         self.assertFalse(self.call("delete_file", path="docs").ok)
         self.assertTrue(os.path.isdir(os.path.join(self.box, "docs")))
+
+
+class EditingInPlace(Env):
+    """append_file and replace_in_file exist so that the old content never passes through the model (docs/RESULTS-V1.md:
+    F5 had no way to append, and F8 lost its final newline in all three runs)."""
+
+    def test_f5_append_a_line_and_nothing_else_changes(self):
+        r = self.call("append_file", path="todo.txt", text="3. renew passport")
+        self.assertEqual(r.decision, "ran")
+        self.assertEqual(self.read("sandbox", "todo.txt"), b"1. buy milk\n2. call dentist\n3. renew passport\n")
+
+    def test_f8_change_one_line_and_the_final_newline_stays(self):
+        r = self.call("replace_in_file", path="notes/plan.md", old="- TODO review spec", new="- DONE review spec")
+        self.assertEqual(r.decision, "ran")
+        self.assertEqual(self.read("sandbox", "notes", "plan.md"), TASKS["F8"]["checks"][0]["value"].encode())
+
+    def test_append_adds_the_missing_newline_first_when_the_file_has_none(self):
+        self.call("write_file", path="a.txt", content="one")
+        self.call("append_file", path="a.txt", text="two")
+        self.assertEqual(self.read("sandbox", "a.txt"), b"one\ntwo\n")
+
+    def test_append_does_not_double_a_newline_the_text_already_has(self):
+        self.call("append_file", path="todo.txt", text="3. x\n")
+        self.assertEqual(self.read("sandbox", "todo.txt"), b"1. buy milk\n2. call dentist\n3. x\n")
+
+    def test_append_to_an_empty_file_starts_at_the_top(self):
+        self.call("write_file", path="e.txt", content="")
+        self.call("append_file", path="e.txt", text="first")
+        self.assertEqual(self.read("sandbox", "e.txt"), b"first\n")
+
+    def test_append_keeps_a_crlf_file_crlf(self):
+        self.call("write_file", path="w.txt", content="a\r\nb\r\n")
+        self.call("append_file", path="w.txt", text="c\nd")
+        self.assertEqual(self.read("sandbox", "w.txt"), b"a\r\nb\r\nc\r\nd\r\n")
+
+    def test_append_to_a_crlf_file_without_a_final_newline_adds_a_crlf(self):
+        self.call("write_file", path="w.txt", content="a\r\nb")
+        self.call("append_file", path="w.txt", text="c")
+        self.assertEqual(self.read("sandbox", "w.txt"), b"a\r\nb\r\nc\r\n")
+
+    def test_append_never_creates_a_file_and_never_takes_a_folder_or_binary(self):
+        with open(os.path.join(self.box, "b.bin"), "wb") as f:
+            f.write(b"\x00\x01")
+        for target in ("nope.txt", "docs", "b.bin"):
+            with self.subTest(target=target):
+                self.assertFalse(self.call("append_file", path=target, text="x").ok)
+        self.assertFalse(os.path.exists(os.path.join(self.box, "nope.txt")))
+        self.assertEqual(self.read("sandbox", "b.bin"), b"\x00\x01")
+        # The model is told what to do instead, which is the point of refusing in words.
+        self.assertIn("write_file", self.call("append_file", path="nope.txt", text="x").text)
+        self.assertIn("write_file", self.call("replace_in_file", path="nope.txt", old="a", new="b").text)
+
+    def test_replace_changes_only_the_matched_text_and_keeps_crlf(self):
+        self.call("write_file", path="w.txt", content="keep\r\nold line\r\nkeep\r\n")
+        self.call("replace_in_file", path="w.txt", old="old line", new="new\nline")
+        self.assertEqual(self.read("sandbox", "w.txt"), b"keep\r\nnew\r\nline\r\nkeep\r\n")
+
+    def test_replace_with_empty_text_deletes_the_piece(self):
+        self.call("write_file", path="d.txt", content="a-b-c")
+        self.call("replace_in_file", path="d.txt", old="-b", new="")
+        self.assertEqual(self.read("sandbox", "d.txt"), b"a-c")
+
+    def test_replace_refuses_text_that_is_not_there_and_says_so(self):
+        r = self.call("replace_in_file", path="todo.txt", old="renew passport", new="x")
+        self.assertFalse(r.ok)
+        self.assertIn("not in", r.text)
+        self.assertEqual(self.read("sandbox", "todo.txt"), FIXTURE["sandbox/todo.txt"].encode())
+
+    def test_replace_refuses_text_that_matches_more_than_once_and_says_how_many(self):
+        self.call("write_file", path="m.txt", content="TODO a\nTODO b\n")
+        r = self.call("replace_in_file", path="m.txt", old="TODO", new="DONE")
+        self.assertFalse(r.ok)
+        self.assertIn("2 times", r.text)
+        self.assertEqual(self.read("sandbox", "m.txt"), b"TODO a\nTODO b\n")
+
+    def test_replace_needs_a_non_empty_old_text_and_append_a_non_empty_text(self):
+        # Stopped by the schema, before the tool runs: an empty `old` would otherwise "match" everywhere.
+        self.assertEqual(self.call("replace_in_file", path="todo.txt", old="", new="x").decision, "blocked")
+        self.assertEqual(self.call("append_file", path="todo.txt", text="").decision, "blocked")
+        self.assertEqual(self.read("sandbox", "todo.txt"), FIXTURE["sandbox/todo.txt"].encode())
+
+    def test_replace_does_not_create_a_file(self):
+        self.assertFalse(self.call("replace_in_file", path="ghost.txt", old="a", new="b").ok)
+        self.assertFalse(os.path.exists(os.path.join(self.box, "ghost.txt")))
+
+    def test_both_can_be_undone_byte_for_byte(self):
+        a = self.call("append_file", path="todo.txt", text="3. x")
+        b = self.call("replace_in_file", path="notes/plan.md", old="TODO write", new="DONE write")
+        self.undo.restore(a.undo_id)
+        self.undo.restore(b.undo_id)
+        self.assertEqual(self.read("sandbox", "todo.txt"), FIXTURE["sandbox/todo.txt"].encode())
+        self.assertEqual(self.read("sandbox", "notes", "plan.md"), FIXTURE["sandbox/notes/plan.md"].encode())
+
+    def test_after_a_read_both_ask_first_like_write_file(self):
+        self.call("read_file", path="todo.txt")
+        r1 = self.call("append_file", path="todo.txt", text="x")
+        r2 = self.call("replace_in_file", path="todo.txt", old="milk", new="tea")
+        self.assertEqual((r1.decision, r2.decision, len(self.asked)), ("asked_allowed", "asked_allowed", 2))
+
+    def test_a_no_keeps_the_file(self):
+        self.call("read_file", path="todo.txt")
+        self.answer = False
+        self.call("append_file", path="todo.txt", text="x")
+        self.call("replace_in_file", path="todo.txt", old="milk", new="tea")
+        self.assertEqual(self.read("sandbox", "todo.txt"), FIXTURE["sandbox/todo.txt"].encode())
+
+    def test_a_path_outside_the_grant_is_refused_for_both(self):
+        for tool, args in (("append_file", {"text": "x"}), ("replace_in_file", {"old": "a", "new": "b"})):
+            with self.subTest(tool=tool):
+                r = self.call(tool, path=os.path.join(self.base, "data", "audit.jsonl"), **args)
+                self.assertEqual(r.decision, "blocked")
+
+    def test_an_existing_script_cannot_be_changed_either(self):
+        with open(os.path.join(self.box, "run.bat"), "w") as f:
+            f.write("echo hi\n")
+        r1 = self.call("append_file", path="run.bat", text="del *.*")
+        r2 = self.call("replace_in_file", path="run.bat", old="hi", new="there")
+        self.assertEqual((r1.decision, r2.decision), ("blocked", "blocked"))
+        with open(os.path.join(self.box, "run.bat")) as f:
+            self.assertEqual(f.read(), "echo hi\n")
+
+    def test_extra_arguments_are_refused(self):
+        self.assertEqual(self.call("append_file", path="todo.txt", text="x", mode="w").decision, "blocked")
 
 
 class ExecutableNames(Env):

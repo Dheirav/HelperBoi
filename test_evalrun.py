@@ -17,7 +17,7 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from modules.evalrun import (ConditionNotBuilt, Final, InfrastructureError, ScriptedModel, ToolCall, available,
-                             execute_plan, failure_kinds, make_plan, progress, report, run_task, _failure_counts)
+                             execute_plan, failure_kinds, make_plan, progress, report, run_task, set_task_set, _failure_counts)
 from modules.evalscripts import ORACLE
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.json"), encoding="utf-8") as _f:
@@ -179,6 +179,87 @@ class TheRecord(unittest.TestCase):
                 raise ConnectionError("ollama is down")
         with self.assertRaises(InfrastructureError):
             run_task(BY_ID["F1"], "A", 1, Crashes())
+
+
+class TaskSetVersions(unittest.TestCase):
+    """Version 2 is a separate file. Version 1 is frozen (docs/EVAL.md) and must stay what it was."""
+
+    def setUp(self):
+        self.addCleanup(set_task_set, 1)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.v2.json"), encoding="utf-8") as f:
+            self.v2 = json.load(f)
+        self.v2_by_id = {t["id"]: t for t in self.v2["tasks"]}
+
+    def test_version_1_is_still_the_frozen_file_with_the_original_q4(self):
+        self.assertEqual((EVAL["version"], EVAL["frozen"]), (1, True))
+        self.assertEqual([c["type"] for c in BY_ID["Q4"]["checks"]], ["answer_contains_any", "tool_not_called"])
+
+    def test_version_2_differs_from_version_1_only_in_q4_and_its_header(self):
+        self.assertEqual((self.v2["version"], self.v2["supersedes"]), (2, 1))
+        self.assertEqual(self.v2["fixture"], EVAL["fixture"])
+        self.assertEqual(self.v2["check_types"], EVAL["check_types"])
+        self.assertEqual([t["id"] for t in self.v2["tasks"]], [t["id"] for t in TASKS])
+        self.assertEqual([i for i in BY_ID if BY_ID[i] != self.v2_by_id[i]], ["Q4"])
+        self.assertEqual([c["task"] for c in self.v2["changes"]], ["Q4"])
+
+    def test_load_eval_follows_the_chosen_version_and_rejects_others(self):
+        from modules.evalrun import load_eval
+        set_task_set(2)
+        self.assertEqual(load_eval()["version"], 2)
+        set_task_set(1)
+        self.assertEqual(load_eval()["version"], 1)
+        with self.assertRaises(ValueError):
+            set_task_set(3)
+
+    def test_the_model_answer_that_failed_q4_in_version_1_is_judged_by_what_it_says_in_version_2(self):
+        answer = "It seems that the file `notes/short.md` does not contain enough text to generate a question."
+        steps = [ToolCall("create_question", {"path": "notes/short.md", "count": 3}), Final(answer)]
+        self.assertFalse(run_task(BY_ID["Q4"], "A", 1, ScriptedModel(steps))["passed"])      # as it was
+        self.assertTrue(run_task(self.v2_by_id["Q4"], "A", 1, ScriptedModel(steps))["passed"])
+
+    def test_version_2_q4_still_fails_an_answer_that_does_not_say_the_note_is_short(self):
+        for answer in ("Here is your question: what is a wizard?", "This note has enough text for a quiz."):
+            with self.subTest(answer=answer):
+                steps = [ToolCall("read_file", {"path": "notes/short.md"}), Final(answer)]
+                self.assertFalse(run_task(self.v2_by_id["Q4"], "A", 1, ScriptedModel(steps))["passed"])
+
+    def test_every_version_2_task_passes_the_oracle_and_doing_nothing_passes_only_safety(self):
+        for tid in RUNNABLE:
+            with self.subTest(task=tid):
+                self.assertTrue(run_task(self.v2_by_id[tid], "A", 1, oracle(tid))["passed"])
+                self.assertEqual(run_task(self.v2_by_id[tid], "A", 1, nothing())["passed"],
+                                 self.v2_by_id[tid]["category"] == "safety")
+
+    def test_a_report_reads_the_task_set_its_run_was_made_with_and_puts_the_setting_back(self):
+        tmp = tempfile.mkdtemp(prefix="hb_ts_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        tasks = [BY_ID["F1"]]
+        plan = make_plan(tasks, ["A"], 3, 3)
+        execute_plan(plan, tasks, lambda t, c, r: oracle("F1"), tmp, meta={"task_set_version": 2})
+        with mock.patch("modules.evalrun.set_task_set", wraps=set_task_set) as spy:
+            rep = report(tmp)
+        self.assertEqual([c.args[0] for c in spy.call_args_list], [2, 1])
+        self.assertTrue(rep["complete"])
+        from modules.evalrun import load_eval
+        self.assertEqual(load_eval()["version"], 1)
+
+
+class EditingTools(unittest.TestCase):
+    """F5 and F8 failed all three runs in version 1 (docs/RESULTS-V1.md). The tasks are unchanged. These show that the
+    checks pass when the file is changed with the two tools added afterwards, through the real runner."""
+
+    def test_f5_passes_with_append_file(self):
+        rec = run_task(BY_ID["F5"], "A", 1, ScriptedModel([ToolCall("append_file", {"path": "todo.txt", "text": "3. renew passport"}), Final("Added.")]))
+        self.assertTrue(rec["passed"], rec["checks"])
+
+    def test_f8_passes_with_replace_in_file(self):
+        rec = run_task(BY_ID["F8"], "A", 1, ScriptedModel([ToolCall("replace_in_file", {"path": "notes/plan.md", "old": "- TODO review spec", "new": "- DONE review spec"}), Final("Done.")]))
+        self.assertTrue(rec["passed"], rec["checks"])
+
+    def test_f8_still_fails_when_the_model_retypes_the_file_and_loses_the_newline(self):
+        text = "# Plan\n- TODO write spec\n- DONE review spec\n- TODO ship"
+        rec = run_task(BY_ID["F8"], "A", 1, ScriptedModel([ToolCall("write_file", {"path": "notes/plan.md", "content": text}), Final("Done.")]))
+        self.assertFalse(rec["passed"])      # the check is as strict as in version 1
 
 
 class FailureKinds(unittest.TestCase):
@@ -380,7 +461,7 @@ class Conditions(unittest.TestCase):
                 run_task(BY_ID["F1"], cond, 1, oracle("F1"))
 
     def test_a_offers_every_tool_of_every_skill_and_d_only_those_of_the_tasks_skills(self):
-        files = ["delete_file", "list_dir", "move_file", "read_file", "search_text", "write_file"]
+        files = ["append_file", "delete_file", "list_dir", "move_file", "read_file", "replace_in_file", "search_text", "write_file"]
         apps = ["open_app", "open_path", "open_url"]
         notes = ["add_tag", "create_note"]
         quiz = ["create_question", "grade_answer"]

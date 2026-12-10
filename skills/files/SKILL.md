@@ -8,6 +8,8 @@ Read, search, create, edit, rename and delete files inside the folders the user 
 | `read_file` | 0 | Read a text file (up to 8000 characters) |
 | `search_text` | 0 | Find lines containing some text in a file or under a folder |
 | `write_file` | 1 | Create a file or replace its whole content, undoable |
+| `append_file` | 1 | Add text to the end of an existing file on a new line, keeps its line endings, undoable |
+| `replace_in_file` | 1 | Change one piece of text that appears exactly once, keeps the rest of the file as it was, undoable |
 | `move_file` | 1 | Rename or move one file, never overwrites, undoable |
 | `delete_file` | 3 | Delete one file, always asks first, undoable |
 
