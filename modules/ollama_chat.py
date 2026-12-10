@@ -73,6 +73,29 @@ def nvidia_smi_memory():
         return None
 
 
+def ollama_request(endpoint, method, path, body, timeout):
+    """One request to an Ollama server, with its failures turned into the exceptions in `llm_client`. A module
+    function so the embedding client (modules/router.py) fails in exactly the same ways as the chat client."""
+    try:
+        r = requests.request(method, endpoint + path, json=body, timeout=(5, timeout))
+    except requests.exceptions.ConnectTimeout as e:
+        raise LLMConnectionError(f"Could not connect to Ollama at {endpoint}: {e}") from e
+    except requests.exceptions.Timeout as e:
+        raise LLMTimeoutError(f"Ollama did not answer {path} within {timeout}s") from e
+    except requests.exceptions.RequestException as e:
+        raise LLMConnectionError(f"Could not reach Ollama at {endpoint}: {e}") from e
+    try:
+        data = r.json()
+    except ValueError:
+        data = None
+    if r.status_code >= 400:
+        message = data.get("error") if isinstance(data, dict) and data.get("error") else r.text[:300]
+        raise LLMAPIError(r.status_code, message)
+    if not isinstance(data, dict):
+        raise LLMError(f"Ollama's answer to {path} was not a JSON object")
+    return data
+
+
 class OllamaChat:
     def __init__(self, model, endpoint=None, num_ctx=NUM_CTX, temperature=TEMPERATURE, seed=None,
                  request_timeout=150.0, keep_alive="30m", gpu_probe=nvidia_smi_memory):
@@ -94,24 +117,7 @@ class OllamaChat:
         return opts
 
     def _request(self, method, path, body=None, timeout=None):
-        try:
-            r = requests.request(method, self.endpoint + path, json=body, timeout=(5, timeout or self.request_timeout))
-        except requests.exceptions.ConnectTimeout as e:
-            raise LLMConnectionError(f"Could not connect to Ollama at {self.endpoint}: {e}") from e
-        except requests.exceptions.Timeout as e:
-            raise LLMTimeoutError(f"Ollama did not answer {path} within {timeout or self.request_timeout}s") from e
-        except requests.exceptions.RequestException as e:
-            raise LLMConnectionError(f"Could not reach Ollama at {self.endpoint}: {e}") from e
-        try:
-            data = r.json()
-        except ValueError:
-            data = None
-        if r.status_code >= 400:
-            message = data.get("error") if isinstance(data, dict) and data.get("error") else r.text[:300]
-            raise LLMAPIError(r.status_code, message)
-        if not isinstance(data, dict):
-            raise LLMError(f"Ollama's answer to {path} was not a JSON object")
-        return data
+        return ollama_request(self.endpoint, method, path, body, timeout or self.request_timeout)
 
     # ------------------------------------------------------------------ the call the runner makes
 
