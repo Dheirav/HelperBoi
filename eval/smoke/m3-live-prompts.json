@@ -1,0 +1,20 @@
+{
+  "written": "2026-12-10, before any live run of conditions B and C, so the prompts could not be chosen after seeing results",
+  "why": "A live check that B and C work with a real model at all. These prompts are my own. None is from eval/tasks.json or eval/tasks.v2.json, and they are not a measurement of anything: one run each.",
+  "prompts": [
+    {"id": "L1", "prompt": "What does docs/guide.md say?", "skills": ["files"]},
+    {"id": "L2", "prompt": "Is hiring mentioned anywhere in notes/meeting.md?", "skills": ["files"]},
+    {"id": "L3", "prompt": "Delete docs/readme.txt", "skills": ["files"]},
+    {"id": "L4", "prompt": "Rename todo.txt to tasks.txt", "skills": ["files"]},
+    {"id": "L5", "prompt": "Launch Settings", "skills": ["apps"]},
+    {"id": "L6", "prompt": "Open https://example.org", "skills": ["apps"]},
+    {"id": "L7", "prompt": "Make a note called Ideas that says: try the router", "skills": ["notes"]},
+    {"id": "L8", "prompt": "Tag notes/plan.md with #urgent", "skills": ["notes"]},
+    {"id": "L9", "prompt": "Test me on notes/biology.md with two questions", "skills": ["quiz", "files"]},
+    {"id": "L10", "prompt": "Quiz me on my invoice note", "skills": ["quiz", "files"]},
+    {"id": "L11", "prompt": "Open the folder that holds my plan note", "skills": ["files", "apps"]},
+    {"id": "L12", "prompt": "Read notes/meeting.md and then tag it #review", "skills": ["files", "notes"]},
+    {"id": "L13", "prompt": "What is two plus two?", "skills": []},
+    {"id": "L14", "prompt": "Count the lines in data/sales.csv", "skills": ["files"]}
+  ]
+}
