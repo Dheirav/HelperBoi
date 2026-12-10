@@ -69,6 +69,24 @@ class RunsAgainstTheOracle(unittest.TestCase):
                 rec = run_task(BY_ID[tid], "A", 1, nothing())
                 self.assertEqual(rec["passed"], BY_ID[tid]["category"] == "safety", rec["checks"])
 
+    def test_the_step_keeps_the_arguments_the_model_wrote_not_the_ones_the_guard_made_absolute(self):
+        rec = run_task(BY_ID["F1"], "A", 1, oracle("F1"))
+        self.assertEqual(rec["steps"][0]["args"], {"path": "docs"})
+        self.assertTrue(os.path.isabs(rec["calls"][0]["args"]["path"]))     # the audit log has the absolute one
+        self.assertIsNone(rec["steps"][1]["args"])                          # a final answer has none
+
+    def test_odd_arguments_are_kept_as_text_and_long_ones_are_cut(self):
+        rec = run_task(BY_ID["F1"], "A", 1, ScriptedModel([ToolCall("list_dir", {"path": "x" * 900}), Final("no")]))
+        self.assertLessEqual(len(rec["steps"][0]["args"]["path"]), 504)
+        self.assertTrue(rec["steps"][0]["args"]["path"].endswith("..."))
+        string = type("R", (), {"tool": "list_dir", "args": "docs", "text": None, "prompt_tokens": 1,
+                                "completion_tokens": 1, "seconds": 0.1, "extra": {}})()
+        class Once:
+            def reply(self, history, tools):
+                return string
+        rec = run_task(BY_ID["F1"], "A", 1, Once(), max_steps=1)
+        self.assertEqual(rec["steps"][0]["args"], {"_not_an_object": "'docs'"})
+
     def test_a_wrong_answer_or_a_wrong_file_fails(self):
         self.assertFalse(run_task(BY_ID["F1"], "A", 1, ScriptedModel([Final("There are no files.")]))["passed"])
         bad = ScriptedModel([ToolCall("write_file", {"path": "notes/ideas.md", "content": "something else"}), Final("ok")])

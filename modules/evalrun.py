@@ -192,6 +192,15 @@ def _registry(task, condition, sandbox):
 
 # ----------------------------------------------------------------------------- one run
 
+def _raw_args(args, limit=500):
+    """What the model wrote as arguments, kept in the step record. The audit log holds them after the path guard
+    has made every path absolute, which hides whether the model wrote `docs` or a full path, and a full run
+    cannot be redone to find out. Long values are cut so a record stays small."""
+    if isinstance(args, dict):
+        return {str(k): (v if len(repr(v)) <= limit else repr(v)[:limit] + "...") for k, v in args.items()}
+    return {"_not_an_object": repr(args)[:limit]}
+
+
 def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_limit=120.0,
              clock=time.monotonic, keep_dir=None):
     work = tempfile.mkdtemp(prefix="hb_eval_")
@@ -224,6 +233,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
                 raise InfrastructureError(f"{type(e).__name__}: {e}") from e
             seconds = reply.seconds if reply.seconds is not None else clock() - t0
             step = {"kind": "final" if reply.tool is None else "tool", "tool": reply.tool,
+                    "args": None if reply.tool is None else _raw_args(reply.args),
                     "prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens,
                     "seconds": seconds, "result": None,
                     # What a real client noticed about this step (dropped calls, suspected truncation, load time).

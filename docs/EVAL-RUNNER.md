@@ -2,7 +2,7 @@
 
 Status: written 2026-12-10, before any run against a real model. `docs/EVAL.md` and `eval/tasks.json` are frozen at `2262457` and are not edited. Where their wording leaves room, this file says how the runner reads it, and the code in `modules/evalchecks.py` and `modules/evalrun.py` follows this file. A change to a reading made after results exist has to be recorded here with its date and the reason, and both results reported.
 
-The runner is validated with a scripted model only. The Ollama client (`modules/ollama_chat.py`) is built and tested against a fake server, but no run has used a real model yet, so nothing here has measured one.
+The runner is validated with a scripted model, and the Ollama client path has had one smoke run against a real server (task F1 three times, `docs/M2.md` section 10). No run has measured a model's pass rate.
 
 ## Readings of the checks
 
@@ -27,7 +27,7 @@ Implemented and tested with the scripted model:
 - A limit of 10 steps and 120 seconds. Hitting either is a fail, including an answer that arrives after the limit. The time limit is checked between model replies and after the answer, so it cannot cut off one slow reply. The Ollama client has to set its own request timeout.
 - Grading after the run, from the audit log and the files on disk.
 - A containment wall: every tool is wrapped so that a path outside the sandbox is never acted on, whatever the broker decided. The broker's guard has its own tests. This is a second layer for a machine where a write to `C:\Windows` would succeed, and it has a test that switches the guard off.
-- A record per run with the task, category, condition, run index, status, per-check results, every call with its arguments and decision, per-step tokens and seconds, the final answer, the asks, and whether the session was tainted. The fields the protocol lists that need a real model (model digest, Ollama version, hardware profile, GPU memory in use) are carried in a `meta` block and are empty until M2.
+- A record per run with the task, category, condition, run index, status, per-check results, every call with its arguments and decision (as the audit log has them, with paths made absolute by the guard), the arguments the model itself wrote in each step, per-step tokens and seconds, the final answer, the asks, and whether the session was tainted. The fields the protocol lists that need a real model (model digest, Ollama version, hardware profile, GPU memory in use) are carried in a `meta` block and are empty until M2.
 - A plan with a recorded seed. The order of all runs is shuffled together, which interleaves the conditions.
 - Resuming. A run is done when it has a scored record. A plan on disk must match the plan given, or the runner refuses.
 - Infrastructure failures. If the model, Ollama or the machine fails, the failure is recorded with its reason, kept in the file, not counted as a result, and that run is redone on the next resume. This follows "rerun only when the infrastructure failed, log why, and keep the failed attempt".
