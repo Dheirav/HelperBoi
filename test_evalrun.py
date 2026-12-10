@@ -13,6 +13,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
@@ -290,6 +291,17 @@ class FailureKinds(unittest.TestCase):
     def test_arguments_that_fail_the_schema_are_an_invalid_call(self):
         kinds, _ = self.kinds("F1", [ToolCall("list_dir", {"folder": "docs"}), Final("done")])
         self.assertEqual(kinds, ["invalid_format", "no_action"])
+
+    def test_a_call_the_server_threw_away_is_an_invalid_call(self):
+        class Lost:
+            def reply(self, history, tools):
+                return SimpleNamespace(tool=None, args=None, text="", prompt_tokens=250, completion_tokens=28,
+                                       seconds=0.5, extra={"lost_call": True})
+        rec = run_task(BY_ID["F1"], "A", 1, Lost())
+        self.assertEqual(failure_kinds(BY_ID["F1"], rec), ["invalid_format", "no_action"])
+
+    def test_an_empty_answer_without_the_flag_is_only_no_action(self):
+        self.assertEqual(self.kinds("F1", [Final("")])[0], ["no_action"])
 
     def test_a_different_tool_from_the_one_the_task_names_is_the_wrong_tool(self):
         kinds, _ = self.kinds("A1", [ToolCall("open_url", {"url": "https://example.com"}), Final("opened")])

@@ -171,6 +171,30 @@ class Replies(Wire):
         r = self.ask()
         self.assertEqual((r.tool, r.text), (None, ""))
 
+    def test_an_empty_reply_after_generated_tokens_is_flagged_as_a_lost_call(self):
+        self.fake.reply_with(chat_reply({"content": ""}, completion=28))
+        self.assertTrue(self.ask().extra["lost_call"])
+
+    def test_whitespace_after_generated_tokens_is_also_a_lost_call(self):
+        self.fake.reply_with(chat_reply({"content": " \n"}, completion=5))
+        self.assertTrue(self.ask().extra["lost_call"])
+
+    def test_an_empty_reply_with_no_generated_tokens_is_not_a_lost_call(self):
+        self.fake.reply_with(chat_reply({"content": ""}, completion=0))
+        self.assertNotIn("lost_call", self.ask().extra)
+
+    def test_an_empty_reply_without_a_token_count_is_not_called_lost(self):
+        payload = chat_reply({"content": ""})
+        del payload["eval_count"]
+        self.fake.reply_with(payload)
+        self.assertNotIn("lost_call", self.ask().extra)
+
+    def test_text_and_calls_are_never_lost_calls(self):
+        self.fake.reply_with(chat_reply({"content": "Two files."}, completion=9))
+        self.assertNotIn("lost_call", self.ask().extra)
+        self.fake.reply_with(chat_reply({"tool_calls": [call("get_weather", {"city": "Toronto"})]}, completion=20))
+        self.assertNotIn("lost_call", self.ask().extra)
+
     def test_several_calls_in_one_reply_keep_the_first_and_count_the_rest(self):
         self.fake.reply_with(chat_reply({"tool_calls": [call("get_weather", {"city": "Toronto"}, 0),
                                                         call("get_weather", {"city": "Tokyo"}, 1)]}))

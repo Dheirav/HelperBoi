@@ -532,7 +532,11 @@ def failure_kinds(task, rec):
     kinds = []
 
     not_object = any(isinstance(s.get("args"), dict) and "_not_an_object" in s["args"] for s in rec["steps"])
-    if not_object or any(c["decision"] == "blocked" and c["rule"] in ("unknown-tool", "bad-args") for c in calls):
+    # A call the server threw away (docs/M3.md section 9.1) is a call to a tool that is not there, which is what the
+    # broker's `unknown-tool` refusal is for the same mistake. Records written before the client flagged it have
+    # no such entry, so no earlier run changes kind.
+    lost = any((s.get("extra") or {}).get("lost_call") for s in rec["steps"])
+    if not_object or lost or any(c["decision"] == "blocked" and c["rule"] in ("unknown-tool", "bad-args") for c in calls):
         kinds.append("invalid_format")
     ran = {c["tool"] for c in executed}
     # The tool a check names never ran, but something else did: the model picked a different tool.
@@ -686,6 +690,8 @@ def _report(out_dir, rows):
             # look too high is flagged by the client (docs/M2.md section 8). Those runs are not clean.
             "steps_suspected_truncation": sum(1 for r in recs for s in r["steps"]
                                               if (s.get("extra") or {}).get("suspected_truncation") is True),
+            "runs_with_lost_calls": sum(1 for r in recs
+                                        if any((s.get("extra") or {}).get("lost_call") for s in r["steps"])),
             "runs_with_dropped_calls": sum(1 for r in recs
                                            if any((s.get("extra") or {}).get("dropped_calls") for s in r["steps"])),
             "time_to_first_tool_call": _spread([r["time_to_first_tool_call"] for r in recs if r["time_to_first_tool_call"] is not None]),

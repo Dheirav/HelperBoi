@@ -147,7 +147,13 @@ class OllamaChat:
                       seconds=(total / 1e9) if isinstance(total, int) else wall, extra=extra)
 
         if not calls:
-            return ChatReply(text=message.get("content") or "", **common)
+            text = message.get("content") or ""
+            # The model generated tokens and the server returned neither text nor a call. Ollama 0.40.21 does
+            # this when the model writes a call to a tool that is not in the list (docs/M3.md section 9.1), and it
+            # says nothing. Flagged so the record can tell it from a model that has nothing to say.
+            if not text.strip() and isinstance(completion_tokens, int) and completion_tokens > 0:
+                extra["lost_call"] = True
+            return ChatReply(text=text, **common)
         # The runner takes one call per reply. Keep the first and say how many were left unrun, so a reply that
         # asked for two things is visible in the record and not silently half done.
         extra["dropped_calls"] = len(calls) - 1

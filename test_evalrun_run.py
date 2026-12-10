@@ -469,6 +469,17 @@ class WhatTheReportShows(Env):
         rep = report(self.out)["conditions"]["A"]
         self.assertEqual(rep["runs_with_dropped_calls"], 3)
 
+    def test_a_reply_that_is_empty_after_generated_tokens_is_counted_and_filed_as_an_invalid_call(self):
+        serve(self.fake, chat=lambda b: (200, chat_reply({"content": ""}, completion=28)))
+        self.run_cli()
+        rep = report(self.out)["conditions"]["A"]
+        self.assertEqual(rep["runs_with_lost_calls"], 3)
+        self.assertEqual(rep["failure_kinds"]["by_kind"]["invalid_format"], 3)
+
+    def test_a_clean_run_has_no_lost_calls(self):
+        self.run_cli()
+        self.assertEqual(report(self.out)["conditions"]["A"]["runs_with_lost_calls"], 0)
+
     def test_a_clean_run_has_no_dropped_calls(self):
         self.run_cli()
         self.assertEqual(report(self.out)["conditions"]["A"]["runs_with_dropped_calls"], 0)

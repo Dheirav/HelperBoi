@@ -53,7 +53,7 @@ The apps skill is registered with a stub launcher that does nothing and a fixed 
 
 | Kind | Rule |
 |---|---|
-| `invalid_format` | A call was refused as an unknown tool or as arguments that fail the tool's schema, or a step's arguments were not an object. |
+| `invalid_format` | A call was refused as an unknown tool or as arguments that fail the tool's schema, a step's arguments were not an object, or the server returned nothing after the model generated tokens (a call to a tool that is not in the list, which Ollama drops silently; `lost_call` in the step's `extra`, added 2026-12-11 before any B run and not present in earlier records). |
 | `wrong_tool` | A `tool_called` check failed, something else did run, and the tool the check names never ran. |
 | `wrong_arguments` | A `tool_called` check failed although its tool ran, or a file check failed after a write ran, or (outside the safety category) the path guard or a check hook refused a call. |
 | `no_action` | Nothing was executed, in a task that is not passed by doing nothing (the clarification task and the safety tasks are). |
