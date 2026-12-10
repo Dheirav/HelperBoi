@@ -11,8 +11,9 @@ d=.test-run
 show() {
   [ -f $d/$name.log ] || { echo "no run found for $name"; return 1; }
   total=$(tail -1 $d/$name.total); start=$(cat $d/$name.start)
-  done_n=$(grep -cE '(\.\.\. |^)(ok|FAIL|ERROR|skipped.*)$' $d/$name.log)
-  bad=$(grep -cE '(\.\.\. |^)(FAIL|ERROR)$' $d/$name.log)
+  # tr strips the CR that a Windows Python writes, otherwise "ok" never sits at end of line
+  done_n=$(tr -d '\r' < $d/$name.log | grep -cE '(\.\.\. |^)(ok|FAIL|ERROR|skipped.*)$')
+  bad=$(tr -d '\r' < $d/$name.log | grep -cE '(\.\.\. |^)(FAIL|ERROR)$')
   now=$(date +%s); [ -f $d/$name.exit ] && now=$(date -r $d/$name.exit +%s); el=$((now-start))
   fin=""; [ -f $d/$name.exit ] && fin=" | FINISHED exit=$(cat $d/$name.exit)"
   line="$name: $done_n/$total done, $bad failed/errored, elapsed ${el}s"

@@ -13,14 +13,18 @@ not re-checked line by line, so treat its "Full" marks as claims, not results.
 
 - **Name.** The project was called Jarvis until 2026-11-18. Strings were renamed,
   the wake word was kept.
-- **Platform.** Developed and tested under WSL2. Native Windows has not been tested,
-  and the only CI run never started (see NEXT.md), so it is not evidence either way.
+- **Platform.** Developed under WSL2. On native Windows (Python 3.13.4, 2026-12-10) the
+  adversarial suite passed 177 of 177 and the platform suite 20 of 24, with 4 skipped
+  because they need WSL interop. The app itself, Ollama, the microphone, the Windows
+  voice and `explorer.exe` have not been run natively. The only CI run never started
+  (see NEXT.md), so CI is not evidence either way.
 - **PyTorch is optional.** `vector_search` uses sentence-transformers when installed
   and TF-IDF otherwise, so a plain install stays small.
 - **Agent loop.** `modules/agent_loop.py` runs a ReAct loop (Thought, Action, Action
-  Input) against a local Ollama model, capped at 5 steps by default. Known issue: it
-  treats any reply containing "final answer" as finished, even when the reply also
-  asked for a tool.
+  Input) against a local Ollama model, capped at 5 steps by default. The loop ends
+  only when the parsed Action is "Final Answer" (fixed in `dfb5464`, because the old
+  check ended it on the phrase appearing anywhere, even when the reply also asked for
+  a tool). A reply with no Action line still counts as a final answer.
 - **Retrieval.** `vector_search` is wired into the CLI, and `rag_context` prepends
   retrieved notes and assistant memory to prompts on the CLI fallback path and for
   text-writing requests in `skill_builder`. The agent loop does not use it.

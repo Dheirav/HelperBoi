@@ -80,7 +80,10 @@ class WindowsStyleInput(unittest.TestCase):
             self.assertTrue(is_path_allowed(win_style))
             self.assertTrue(safe_write_file(win_style, "hello", approved=True))
             self.assertTrue(os.path.isfile(target))
-            self.assertFalse(os.path.exists(stray), "a file with a backslash in its name was created")
+            # Only meaningful off Windows. On Windows a backslash is a separator, so `stray` is
+            # the same file as `target` and rightly exists (found by the first native Windows run).
+            if os.sep != "\\":
+                self.assertFalse(os.path.exists(stray), "a file with a backslash in its name was created")
         finally:
             shutil.rmtree(os.path.join(root, "_pc_test_dir"), ignore_errors=True)
             if os.path.exists(stray):
