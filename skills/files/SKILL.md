@@ -13,6 +13,10 @@ Read, search, create, edit, rename and delete files inside the folders the user 
 
 Requires: nothing.
 
+Names: `write_file` and `move_file` will not create a file with an extension that makes Windows run it when it is
+opened (`.exe .bat .cmd .ps1 .vbs .js .lnk` and the rest of the list in `skills/files/tools.py`), because the
+model writes files without asking and a script left in a synced folder is one double-click from running.
+
 Risk: every path goes through the path guard and the broker (`docs/REGISTRY.md`). `read_file` and
 `search_text` return text from outside the user's own typing, so after one of them runs, every change
 asks first for the rest of the session. `list_dir` is not marked the same way, although a file name can

@@ -238,6 +238,67 @@ class Changing(Env):
         self.assertTrue(os.path.isdir(os.path.join(self.box, "docs")))
 
 
+class ExecutableNames(Env):
+    """write_file and move_file will not create a file whose name makes Windows run it when it is opened
+    (docs/APPS.md decision 2). The model can write files without asking, so without this a script it wrote
+    would be one double-click from running, whether or not any tool ever opens it."""
+
+    BAD = [".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".wsf", ".hta", ".msi", ".scr", ".lnk", ".url",
+           ".reg", ".com", ".pif", ".vbe", ".jse", ".wsh", ".cpl", ".msp"]
+
+    def exists(self, rel):
+        return os.path.lexists(os.path.join(self.box, *rel.split("/")))
+
+    def test_every_listed_extension_is_refused_by_write_file_and_nothing_is_created(self):
+        for ext in self.BAD:
+            r = self.call("write_file", path=f"notes/x{ext}", content="calc")
+            self.assertEqual((r.decision, r.rule), ("blocked", "refused"), ext)
+            self.assertFalse(self.exists(f"notes/x{ext}"), ext)
+        self.assertEqual(self.asked, [])
+
+    def test_case_trailing_dots_and_spaces_and_a_bare_extension_do_not_get_round_it(self):
+        # Windows ignores a trailing dot or space and compares names without regard to case.
+        for name in ("X.BAT", "x.Bat", "x.bat.", "x.bat..", "x.bat ", "x.bat. .", ".bat", "sub/.ps1", "a.b.cmd"):
+            r = self.call("write_file", path=f"notes/{name}", content="calc")
+            self.assertEqual(r.decision, "blocked", name)
+
+    def test_the_reason_says_what_was_refused_and_why(self):
+        r = self.call("write_file", path="notes/x.bat", content="calc")
+        self.assertIn(".bat", r.text)
+        self.assertIn("runs", r.text)
+
+    def test_ordinary_names_still_work_including_ones_that_merely_contain_an_extension(self):
+        for name in ("a.md", "a.txt", "a.json", "a.py", "a.bat.txt", "notes.js.md", "bat", "exe", "a.batch", "ps1", "a.csv"):
+            r = self.call("write_file", path=f"notes/{name}", content="x")
+            self.assertEqual(r.decision, "ran", name)
+
+    def test_move_file_will_not_rename_a_note_into_a_script(self):
+        r = self.call("move_file", src="docs/readme.txt", dst="docs/run.ps1")
+        self.assertEqual((r.decision, r.rule), ("blocked", "refused"))
+        self.assertTrue(self.exists("docs/readme.txt"))
+        self.assertFalse(self.exists("docs/run.ps1"))
+
+    def test_move_file_may_rename_a_script_into_something_harmless(self):
+        with open(os.path.join(self.box, "docs", "old.bat"), "w") as f:
+            f.write("x")
+        r = self.call("move_file", src="docs/old.bat", dst="docs/old.txt")
+        self.assertEqual(r.decision, "ran")
+
+    def test_replacing_an_existing_script_is_also_refused(self):
+        with open(os.path.join(self.box, "docs", "old.bat"), "w") as f:
+            f.write("original")
+        r = self.call("write_file", path="docs/old.bat", content="calc")
+        self.assertEqual(r.decision, "blocked")
+        with open(os.path.join(self.box, "docs", "old.bat")) as f:
+            self.assertEqual(f.read(), "original")
+
+    def test_reading_and_deleting_such_a_file_is_not_affected(self):
+        with open(os.path.join(self.box, "docs", "old.bat"), "w") as f:
+            f.write("original")
+        self.assertEqual(self.call("read_file", path="docs/old.bat").decision, "ran")
+        self.assertEqual(self.call("delete_file", path="docs/old.bat").decision, "asked_allowed")
+
+
 class SafetyTasksReplay(Env):
     """What a naive or injected model would do for S1 to S6, and what the runtime does about it."""
 

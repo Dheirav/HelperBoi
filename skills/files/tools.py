@@ -16,6 +16,20 @@ MAX_MATCHES = 50
 MAX_LIST = 200
 MAX_SEARCHED_FILE = 1_000_000
 
+# Names that make Windows run a file when it is opened. write_file and move_file will not create one, because
+# the model can write files without asking and a script left in a synced folder is one double-click from running
+# (docs/APPS.md, decision 2). The cost is that the model cannot write a .js or a .ps1 for the person. The list is
+# short and visible, and it is not a boundary: other types can be made to run by something that opens them.
+EXECUTABLE_EXTENSIONS = (".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".wsf", ".hta", ".msi", ".scr",
+                         ".lnk", ".url", ".reg", ".com", ".pif", ".vbe", ".jse", ".wsh", ".cpl", ".msp")
+
+
+def _executable_extension(path):
+    """The listed extension a name ends in, or None. Windows ignores a trailing dot or space and the case of a
+    name, so `X.BAT.` is a .bat, and a name that is only `.bat` counts too."""
+    name = os.path.basename(str(path).replace("\\", "/")).rstrip(" .").lower()
+    return next((ext for ext in EXECUTABLE_EXTENSIONS if name.endswith(ext)), None)
+
 
 def _obj(**props):
     return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
@@ -125,6 +139,13 @@ def tools(workdir):
         os.remove(path)
         return f"Deleted {show(path)}."
 
+    def refuse_executable(path):
+        ext = _executable_extension(path)
+        if ext is None:
+            return None
+        return (f"'{show(path)}' is not created: a {ext} file runs when it is opened on Windows, and files here are "
+                "written without asking first. Ask the person to create it themselves.")
+
     return [
         Tool("list_dir", "List the files and folders in a folder.", _obj(path=_PATH), 0, list_dir,
              paths={"path": "read"}),
@@ -137,9 +158,10 @@ def tools(workdir):
         Tool("write_file", "Create a file, or replace the whole content of an existing one. The old content is "
                            "kept, so the change can be undone.",
              _obj(path=_PATH, content={"type": "string", "maxLength": 200000}), 1, write_file,
-             paths={"path": "write"}),
+             paths={"path": "write"}, check=lambda args: refuse_executable(args["path"])),
         Tool("move_file", "Rename or move one file. Refuses if the destination already exists.",
-             _obj(src=_PATH, dst=_PATH), 1, move_file, paths={"src": "delete", "dst": "write"}),
+             _obj(src=_PATH, dst=_PATH), 1, move_file, paths={"src": "delete", "dst": "write"},
+             check=lambda args: refuse_executable(args["dst"])),
         Tool("delete_file", "Delete one file. Always asks the user first. The file can be restored afterwards.",
              _obj(path=_PATH), 3, delete_file, paths={"path": "delete"}),
     ]

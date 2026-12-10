@@ -127,6 +127,10 @@ class Registration(unittest.TestCase):
         self.refused(tool(tier=1), "undo")
         self.reg.register(tool(name="w", tier=1, schema=schema(path={"type": "string"}), paths={"path": "write"}))
 
+    def test_a_check_must_be_callable_if_given(self):
+        self.refused(tool(check="not callable"), "check")
+        self.reg.register(tool(name="c", check=lambda args: None))
+
     def test_path_declarations_must_match_the_schema(self):
         self.refused(tool(paths={"nope": "read"}), "nope")
         self.refused(tool(schema=schema(path={"type": "integer"}), paths={"path": "read"}), "string")

@@ -43,7 +43,23 @@ from skills.files.tools import register as _register_files
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TASKS_PATH = os.path.join(ROOT, "eval", "tasks.json")
-SKILLS = {"files": _register_files}          # skill name -> register(registry, workdir)
+from skills.apps.tools import AppEntry, register as _register_apps_skill  # noqa: E402
+
+# The apps skill is registered with a stub launcher and a fixed Start menu, so an evaluation run opens nothing
+# and reads nothing from the machine it runs on (docs/EVAL-RUNNER.md).
+EVAL_APPS = [AppEntry("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+             AppEntry("Notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+             AppEntry("Paint", "Microsoft.Paint_8wekyb3d8bbwe!App"),
+             AppEntry("Spotify", "Spotify.exe"),
+             AppEntry("WhatsApp", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+             AppEntry("Settings", "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel")]
+
+
+def _register_apps(registry, workdir):
+    _register_apps_skill(registry, workdir, launcher=lambda kind, target: None, apps_source=lambda: list(EVAL_APPS))
+
+
+SKILLS = {"files": _register_files, "apps": _register_apps}          # skill name -> register(registry, workdir)
 CONDITIONS = ("A", "B", "C", "D")
 IST = timezone(timedelta(hours=5, minutes=30))
 

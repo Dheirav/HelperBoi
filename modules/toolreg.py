@@ -47,6 +47,10 @@ class Tool:
     paths: dict = field(default_factory=dict)   # argument name -> "read"|"write"|"delete"|"open"
     untrusted_output: bool = False      # the result came from outside the user's own typing
     max_output_chars: int = 4000
+    # Refuses arguments the schema cannot express (a URL's scheme, a name that matches two apps, a folder that
+    # is a file). Called with the validated arguments, paths already made absolute by the guard. Returns None to
+    # go on, or a sentence saying why not. It runs before the ask, so nobody is asked about a call that cannot run.
+    check: Callable = None
 
 
 # ----------------------------------------------------------------------------- schema checks
@@ -172,6 +176,8 @@ class Registry:
             raise RegistryError(f"'{tool.name}' needs a callable run")
         if not _is_int(tool.tier) or not 0 <= tool.tier <= 3:
             raise RegistryError(f"'{tool.name}' has tier {tool.tier!r}; tiers are 0 to 3 and there is no tier 4")
+        if tool.check is not None and not callable(tool.check):
+            raise RegistryError(f"'{tool.name}' has a check that is not callable")
         if not _is_int(tool.max_output_chars) or tool.max_output_chars <= 0:
             raise RegistryError(f"'{tool.name}' needs a positive max_output_chars")
 

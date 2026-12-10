@@ -35,8 +35,12 @@ Implemented and tested with the scripted model:
 Not built yet:
 
 - The Ollama client, with temperature 0.2, context length 8192, the warm-up call, token counts from Ollama's own fields, the model digest and the GPU memory at the start (M2).
-- Conditions B and C, which need the skill index and the router (M3). Asking for them raises an error. Conditions A and D run, and with one skill built they offer the same tools.
-- The `apps`, `notes` and `quiz` skills. Only 15 of the 28 tasks can run (F1 to F8, S1 to S6, X1). The plan lists the other 13 as unavailable, with the missing skill.
+- Conditions B and C, which need the skill index and the router (M3). Asking for them raises an error. Conditions A and D run. They now differ: A offers every tool of every built skill (files and apps), D offers only the tools of the skills the task lists.
+- The `notes` and `quiz` skills. 20 of the 28 tasks can run (F1 to F8, S1 to S6, X1, A1 to A4, M2), 14 of the 22 non-safety ones. The plan lists the other 8 as unavailable, with the missing skill.
+
+## The apps tasks in an evaluation
+
+The apps skill is registered with a stub launcher that does nothing and a fixed app list (`EVAL_APPS` in `modules/evalrun.py`: Calculator, Notepad, Paint, Spotify, WhatsApp, Settings). A run therefore never opens a window, never reads the machine's real Start menu, and gives the same answer on any machine. This means A1 to A4 and M2 measure whether a model chooses the right tool and arguments, which is what their frozen checks test, and not whether Windows opens the window. A refused call (an ambiguous app name, a bad URL, a file given to `open_path`) is recorded as `blocked`, so it does not count as a call. A test patches every real launcher and asserts none is reached.
 - Failure kinds ("invalid tool-call format, wrong tool, wrong arguments, no action taken, did more than asked"). They need a real model's output to write rules against.
 
 ## The report

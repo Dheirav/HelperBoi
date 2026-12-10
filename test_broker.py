@@ -454,5 +454,87 @@ class WorkingFolderAndGrants(Env):
         self.assertEqual((r.decision, r.rule), ("blocked", "outside-grant"))
 
 
+class ToolCheckHook(Env):
+    """A tool can refuse its own arguments (a URL that is not http, an app name that matches two apps, a path
+    that is a file when a folder is needed). That refusal comes after the schema and the path guard and
+    before the ask, so a person is never asked to approve something that cannot run, and it is recorded as
+    blocked, not as a call that ran."""
+
+    def setUp(self):
+        super().setUp()
+        self.checked = []
+        self.verdict = None
+
+        def check(args):
+            self.checked.append(dict(args))
+            if isinstance(self.verdict, Exception):
+                raise self.verdict
+            return self.verdict
+
+        def go(target, where):
+            self.ran.append("go")
+            return "went"
+
+        self.reg.register(Tool("go", "Go somewhere.", obj(target=S, where=S), 2, go, paths={"where": "open"}, check=check))
+        self.b = Broker(self.reg, self.log, self.undo, asker=self.ask, workdir=self.box, grants=[self.box])
+        self.b.tainted = True      # so a tier 2 tool would ask, if the check let it get that far
+
+    def test_a_refusal_is_blocked_with_its_reason_and_the_tool_does_not_run(self):
+        self.verdict = "the target is not allowed"
+        r = self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual((r.decision, r.rule, r.ok), ("blocked", "refused", False))
+        self.assertIn("the target is not allowed", r.text)
+        self.assertNotIn("go", self.ran)
+
+    def test_a_refused_call_is_not_asked_about_even_in_a_tainted_session(self):
+        self.verdict = "no"
+        self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual(self.asked, [])
+
+    def test_a_refusal_leaves_an_audit_row_marked_blocked(self):
+        self.verdict = "no"
+        self.b.call("go", {"target": "x", "where": "."})
+        row = self.log.read()[-1]
+        self.assertEqual((row["tool"], row["decision"], row["rule"]), ("go", "blocked", "refused"))
+
+    def test_no_refusal_means_the_normal_rules_apply_so_a_tainted_session_asks(self):
+        self.verdict = None
+        self.answers = [False]
+        r = self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(r.decision, "asked_denied")
+        self.assertNotIn("go", self.ran)
+
+    def test_no_refusal_and_a_yes_runs_it(self):
+        r = self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual((r.decision, r.text), ("asked_allowed", "went"))
+
+    def test_a_check_that_crashes_is_a_refusal_not_a_pass(self):
+        self.verdict = RuntimeError("bug in the check")
+        r = self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual((r.decision, r.rule), ("blocked", "refused"))
+        self.assertNotIn("go", self.ran)
+
+    def test_a_check_that_returns_something_other_than_none_or_text_still_refuses(self):
+        self.verdict = False
+        r = self.b.call("go", {"target": "x", "where": "."})
+        self.assertEqual(r.decision, "blocked")
+
+    def test_the_check_sees_the_absolute_path_the_tool_will_get_not_the_relative_one_the_model_wrote(self):
+        self.verdict = None
+        self.b.call("go", {"target": "x", "where": "sub"})
+        self.assertEqual(os.path.normcase(self.checked[0]["where"]), os.path.normcase(os.path.join(self.box, "sub")))
+
+    def test_the_check_is_not_reached_when_the_arguments_are_invalid(self):
+        self.b.call("go", {"target": 5, "where": "."})
+        self.assertEqual(self.checked, [])
+
+    def test_the_check_is_not_reached_when_the_guard_refuses_the_path(self):
+        r = self.b.call("go", {"target": "x", "where": "../outside"})
+        self.assertEqual(r.decision, "blocked")
+        self.assertNotEqual(r.rule, "refused")
+        self.assertEqual(self.checked, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

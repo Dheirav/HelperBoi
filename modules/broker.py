@@ -124,6 +124,18 @@ class Broker:
                     return self._done(name, args, tool.tier, self._blocked(verdict.rule, verdict.reason))
                 args[arg] = normalize_path(located)   # the tool must see the path the guard approved
 
+        if tool.check is not None:
+            # After the guard, so the check sees the path the tool will get, and before the ask, so a person
+            # is never asked to approve a call that cannot run. A check that crashes refuses: a check that
+            # cannot decide is not a pass.
+            try:
+                problem = tool.check(args)
+            except Exception as e:
+                problem = f"the check for this tool failed ({type(e).__name__}: {e})"
+            if problem is not None:
+                return self._done(name, args, tool.tier, self._blocked(
+                    "refused", problem if isinstance(problem, str) else "the tool refused these arguments"))
+
         asked = None
         why = self._why_ask(tool)
         if why:
