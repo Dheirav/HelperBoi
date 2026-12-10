@@ -221,7 +221,9 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
             seconds = reply.seconds if reply.seconds is not None else clock() - t0
             step = {"kind": "final" if reply.tool is None else "tool", "tool": reply.tool,
                     "prompt_tokens": reply.prompt_tokens, "completion_tokens": reply.completion_tokens,
-                    "seconds": seconds, "result": None}
+                    "seconds": seconds, "result": None,
+                    # What a real client noticed about this step (dropped calls, suspected truncation, load time).
+                    "extra": dict(getattr(reply, "extra", None) or {})}
             steps.append(step)
             if reply.tool is None:
                 final = reply.text or ""
