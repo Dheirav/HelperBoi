@@ -29,6 +29,7 @@ Portfolio first. Open source if it holds up. Success means a stranger installs i
 - `docs/THREAT-MODEL.md`: risk tiers T0 to T4, the tainted-session rule, Windows path cases, undo and audit log, tests required before a first release.
 - `docs/MODELS.md`: candidate models with sizes, tool support and licences read from the source pages, and what was left out and why.
 - `docs/EVAL-RUNNER.md`: how the runner reads the frozen evaluation (what "called" means, who answers asks, how each check is read), what is built and what is not, and how to run it. Written before any real run.
+- `docs/M2.md`: the M2 design (2026-12-10, proposal, nothing built): what is known about Ollama from this machine and from its API page, what has to be measured first, six decisions waiting on an answer, the build order, and what a first full run will and will not show.
 - `docs/REGISTRY.md`: proposal (2026-12-10, not built, not reviewed by the user yet) for the tool registry, permission broker, undo store and the `files` skill. Five decisions in its section 6 are the user's: refuse or ask outside the grant, validator library or subset, wrap or replace the old tools, what "called" means in the eval, taint scope.
 - `docs/QUIZ.md`: cloze first, grounding checks, Leitner scheduling, SQLite schema (parses in SQLite).
 
