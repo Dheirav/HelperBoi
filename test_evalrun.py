@@ -601,6 +601,24 @@ class Progress(Workspace):
         self.assertIn("FINISHED", text)
         self.assertNotIn("ETA:", text)
 
+    def test_the_elapsed_time_stops_at_the_last_finish_once_the_run_is_done(self):
+        plan, tasks = self.small_plan()
+        execute_plan(plan, tasks, lambda t, c, r: oracle(t["id"]), self.out, now=lambda: 170.0)
+        path = os.path.join(self.out, "session.json")
+        with open(path, encoding="utf-8") as f:
+            session = json.load(f)
+        session["start"] = 0.0                  # the run began at 0 and its last run finished at 170
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(session, f)
+        text = progress(self.out, now=lambda: 99999.0)     # looked at long afterwards
+        self.assertIn("ELAPSED: 170 s", text)
+        self.assertIn("FINISHED", text)
+
+    def test_while_running_the_elapsed_time_still_counts_to_now(self):
+        plan, tasks = self.small_plan()
+        execute_plan(plan, tasks, lambda t, c, r: oracle(t["id"]), self.out, stop_after=6, now=lambda: 1000.0)
+        self.assertIn("ELAPSED: 500 s", progress(self.out, now=lambda: 1500.0))
+
     def test_no_run_found(self):
         self.assertIn("no run", progress(self.out).lower())
 

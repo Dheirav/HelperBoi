@@ -400,7 +400,11 @@ def progress(out_dir, now=time.time):
     infra = sum(1 for r in rows if r["status"] == "infrastructure_error")
     with open(os.path.join(out_dir, "session.json"), encoding="utf-8") as f:
         session = json.load(f)
-    elapsed = max(now() - session["start"], 0.0)
+    # Once every run is scored the clock stops at the last finish. Counting on to "now" made a run that took
+    # 170 s read as 47 minutes when it was looked at an hour later.
+    scored = _scored(rows)
+    end = max(r["finished_at"] for r in scored.values()) if done >= total and scored else now()
+    elapsed = max(end - session["start"], 0.0)
     this_session = done - session["done_at_start"]
     lines = [f"PROGRESS: {done} of {total} runs", f"ELAPSED: {int(elapsed)} s"]
     if infra:
