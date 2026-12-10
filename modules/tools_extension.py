@@ -5,15 +5,10 @@ Provides:
 """
 
 import os
-import sys
-import io
 import re
 import json
-import subprocess
-from modules.memory import is_path_allowed, safe_write_file
 from modules.platform_compat import (
-    IS_WINDOWS, normalize_path, open_target, ollama_endpoint, to_linux_path, windows_home,
-    windows_uri_registered, winreg,
+    normalize_path, open_target, ollama_endpoint, to_linux_path, to_windows_path, windows_home,
 )
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -72,109 +67,6 @@ def system_diagnose(vault_path=None):
         "------------------------------------"
     )
     return report
-
-
-def find_windows_app_path(app_name):
-    """Dynamically search Windows Registry App Paths for an executable."""
-    if winreg is None:
-        return None  # the registry is not visible from WSL/Linux; callers fall back to PATH
-    clean_name = app_name.lower().replace(" ", "").replace(".exe", "")
-    reg_keys = [
-        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths",
-        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"
-    ]
-    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        for key_path in reg_keys:
-            try:
-                with winreg.OpenKey(root, key_path) as key:
-                    num_subkeys, _, _ = winreg.QueryInfoKey(key)
-                    for i in range(num_subkeys):
-                        sub_name = winreg.EnumKey(key, i)
-                        if clean_name in sub_name.lower():
-                            with winreg.OpenKey(key, sub_name) as sub_key:
-                                val, _ = winreg.QueryValueEx(sub_key, "")
-                                if os.path.exists(val):
-                                    return val
-            except Exception:
-                continue
-    return None
-
-
-def is_valid_win_uri(protocol_str):
-    """Check if a URI scheme (e.g. 'whatsapp://') is registered in Windows Registry."""
-    return windows_uri_registered(protocol_str)
-
-
-def open_app(app_name):
-    """
-    Launch a locally installed Windows application dynamically.
-    Tries:
-    1. Dynamic URI scheme (e.g. appname://) validated via Windows Registry
-    2. PATH executable search (shutil.which)
-    3. Windows Registry App Paths lookup
-    4. Returns structured [CAPABILITY_GAP: open_app] if application cannot be located.
-    """
-    import shutil
-    import subprocess
-
-    app_name_raw = str(app_name).strip()
-    app_name_str = app_name_raw.lower()
-    clean_slug = re.sub(r'[^a-z0-9]', '', app_name_str)
-
-    # 1. Dynamic & Known URI Schemes
-    known_uris = {
-        "whatsapp": "whatsapp://",
-        "spotify": "spotify:",
-        "discord": "discord://",
-        "telegram": "tg://",
-        "slack": "slack://",
-        "zoom": "zoommtg://",
-        "teams": "msteams://",
-        "outlook": "ms-outlook://",
-        "calculator": "calculator:",
-        "settings": "ms-settings:",
-        "store": "ms-windows-store:",
-        "steam": "steam://"
-    }
-    uri_to_try = None
-    for k, v in known_uris.items():
-        if k in app_name_str:
-            uri_to_try = v
-            break
-    if not uri_to_try and len(clean_slug) > 2:
-        uri_to_try = f"{clean_slug}://"
-
-    if uri_to_try and is_valid_win_uri(uri_to_try):
-        try:
-            open_target(uri_to_try)
-            return f"[SUCCESS] Launched '{app_name_raw}' via URI scheme '{uri_to_try}'."
-        except Exception:
-            pass
-
-    # 2. PATH search via shutil.which
-    exe_name = app_name_str if app_name_str.endswith(".exe") else f"{app_name_str}.exe"
-    found_cmd = shutil.which(app_name_str) or shutil.which(exe_name) or shutil.which(clean_slug)
-    if found_cmd:
-        try:
-            subprocess.Popen([found_cmd], shell=IS_WINDOWS)
-            return f"[SUCCESS] Launched '{found_cmd}'."
-        except Exception as e:
-            return f"[ERROR] Could not launch '{found_cmd}': {e}"
-
-    # 3. Windows Registry App Paths Lookup
-    reg_path = find_windows_app_path(clean_slug) or find_windows_app_path(app_name_str)
-    if reg_path:
-        try:
-            open_target(reg_path)
-            return f"[SUCCESS] Launched '{app_name_raw}' from registry path '{reg_path}'."
-        except Exception as e:
-            return f"[ERROR] Could not launch '{reg_path}': {e}"
-
-    # 4. Capability Gap Failure - App could not be located!
-    return (
-        f"[CAPABILITY_GAP: open_app] Could not locate installed desktop app '{app_name_raw}'.\n"
-        f"HelperBoi could not find a Windows URI scheme, PATH executable, or Registry path for '{app_name_raw}'."
-    )
 
 
 def import_contacts_to_registry(file_path, vault_path=None):
@@ -369,11 +261,44 @@ def lookup_whatsapp_registry(target_name, vault_path=None):
     return (kind, val, src, disp_name)
 
 
-def handle_in_app_action(app_name, sub_action, target):
+def _launch_through_broker(name):
+    """Open an app by name with the `open_app` tool, so the guard, the ask and the audit log apply. Returns
+    (opened, text)."""
+    from modules.toolsession import get_broker
+    r = get_broker(configured_vault_path()).call("open_app", {"name": name})
+    return r.decision in ("ran", "asked_allowed") and r.ok, r.text
+
+
+def _granted_path(text, want_folder):
+    """(real path, None) if `text` names an existing file or folder inside the vault, else (None, reason).
+    This is the in_app_action version of the broker's guard: the text comes from what the person typed or said,
+    and the old code handed it to a shell or to the desktop with no check."""
+    from modules.pathguard import check_path
+    vault = configured_vault_path()
+    if not vault or not os.path.isdir(vault):
+        return None, "no vault is configured, so there is no folder this may open"
+    raw = normalize_path(str(text).strip())
+    if not raw:
+        return None, "no path was given"
+    located = raw if os.path.isabs(raw) or re.match(r"^[A-Za-z]:", raw) else os.path.join(vault, raw)
+    verdict = check_path(located, roots=[vault])
+    if not verdict:
+        return None, verdict.reason
+    real = os.path.realpath(located)
+    if want_folder and not os.path.isdir(real):
+        return None, "only folders are opened here, never files, because opening a file can run it"
+    if not want_folder and not os.path.exists(real):
+        return None, "that path does not exist"
+    return real, None
+
+
+def handle_in_app_action(app_name, sub_action, target, launch=None):
     """
     Handle sub-actions within apps (e.g. 'open chat X in WhatsApp').
     Attempts deep-linking where supported. Returns honest capability notice if not possible.
+    `launch(name) -> (opened, text)` opens an app by name; the default goes through the broker.
     """
+    launch = launch or _launch_through_broker
     app = str(app_name).strip().lower()
     action = str(sub_action).strip().lower()
     target_str = str(target).strip()
@@ -485,24 +410,19 @@ def handle_in_app_action(app_name, sub_action, target):
         except Exception as e:
             return f"[ERROR] Could not open Google Maps: {e}"
 
-    # VS Code / Visual Studio Code / Code
+    # VS Code / Visual Studio Code / Code. A path in the vault is opened through the vscode:// link. The old branch
+    # ran `code <text>` with shell=True, which on Windows let the text add commands.
     if app in ("vscode", "vs code", "visual studio code", "code"):
         import urllib.parse
-        target_path = target_str
-        if os.path.exists(target_str):
-            target_path = os.path.abspath(target_str)
-
-        uri = f"vscode://file/{urllib.parse.quote(target_path)}"
+        real, why = _granted_path(target_str, want_folder=False)
+        if why:
+            return f"[BLOCKED] Not opened in VS Code: {why}."
+        uri = "vscode://file/" + urllib.parse.quote(to_windows_path(real).replace("\\", "/"), safe="/:")
         try:
-            import subprocess
-            subprocess.Popen(["code", target_path], shell=IS_WINDOWS)
-            return f"[SUCCESS] Opened '{target_str}' in VS Code."
-        except Exception:
-            try:
-                open_target(uri)
-                return f"[SUCCESS] Opened '{target_str}' in VS Code."
-            except Exception as e:
-                return f"[ERROR] Could not launch VS Code: {e}"
+            open_target(uri)
+            return f"[SUCCESS] Asked VS Code to open '{target_str}'."
+        except Exception as e:
+            return f"[ERROR] Could not launch VS Code: {e}"
 
     # Discord
     if app in ("discord", "dc"):
@@ -510,7 +430,7 @@ def handle_in_app_action(app_name, sub_action, target):
             open_target("discord://")
             return f"[SUCCESS] Opened Discord application."
         except Exception:
-            return open_app("discord")
+            return launch("discord")[1]
 
     # Notion
     if app in ("notion",):
@@ -518,7 +438,7 @@ def handle_in_app_action(app_name, sub_action, target):
             open_target("notion://")
             return f"[SUCCESS] Opened Notion application."
         except Exception:
-            return open_app("notion")
+            return launch("notion")[1]
 
     # File Explorer / Folders
     if app in ("explorer", "folder", "directory", "file explorer"):
@@ -533,18 +453,25 @@ def handle_in_app_action(app_name, sub_action, target):
             "helperboi": PROJECT_ROOT
         }
         clean_tgt = target_str.lower().strip()
-        target_folder = folder_map.get(clean_tgt) or (target_str if os.path.exists(target_str) else None)
-        if target_folder and os.path.exists(target_folder):
-            try:
-                open_target(target_folder)
-                return f"[SUCCESS] Opened folder '{target_folder}' in File Explorer."
-            except Exception as e:
-                return f"[ERROR] Could not open folder: {e}"
+        named = folder_map.get(clean_tgt)
+        if named:
+            folder = os.path.realpath(named) if os.path.isdir(named) else None
+            why = None if folder else f"the folder '{clean_tgt}' does not exist on this machine"
+        else:
+            folder, why = _granted_path(target_str, want_folder=True)
+        if why:
+            return f"[BLOCKED] Not opened in File Explorer: {why}."
+        try:
+            open_target(folder)
+            return f"[SUCCESS] Asked File Explorer to open '{folder}'."
+        except Exception as e:
+            return f"[ERROR] Could not open folder: {e}"
 
     # Telegram: supports username deep-link
     if app == "telegram":
+        import urllib.parse
         clean_target = target_str.lstrip("@")
-        uri = f"tg://resolve?domain={clean_target}"
+        uri = f"tg://resolve?domain={urllib.parse.quote(clean_target, safe='')}"
         try:
             open_target(uri)
             return f"[SUCCESS] Opened Telegram chat with '@{clean_target}'."
@@ -555,8 +482,8 @@ def handle_in_app_action(app_name, sub_action, target):
             )
 
     # Generic: try opening the app, but honestly report the sub-action gap
-    app_result = open_app(app)
-    if "[SUCCESS]" in app_result:
+    opened, app_result = launch(app)
+    if opened:
         return (
             f"{app_result}\n"
             f"[CAPABILITY LIMIT] I launched '{app}' but I cannot perform the specific action "
@@ -564,73 +491,6 @@ def handle_in_app_action(app_name, sub_action, target):
         )
     return app_result
 
-
-
-def _open_url(url):
-    """Open a URL, raising if nothing could.
-
-    webbrowser.open returns False instead of raising when it finds no browser,
-    which is the normal case under WSL, so the old code reported "Opened" for a
-    page that never appeared.
-    """
-    if IS_WINDOWS:
-        import webbrowser
-        if not webbrowser.open(url):
-            raise RuntimeError("no web browser available")
-    else:
-        open_target(url)
-
-
-def open_browser(target="https://www.google.com"):
-    """Open default web browser to a URL, specific web service, or search query."""
-
-    import urllib.parse
-    import re
-
-    target_str = str(target).strip()
-    target_lower = target_str.lower()
-
-    # Pre-defined smart web shortcuts
-    SHORTCUTS = {
-        "gmail": "https://mail.google.com",
-        "mail": "https://mail.google.com",
-        "youtube": "https://www.youtube.com",
-        "github": "https://github.com",
-        "reddit": "https://www.reddit.com",
-        "twitter": "https://x.com",
-        "chatgpt": "https://chatgpt.com",
-        "google": "https://www.google.com"
-    }
-
-    # 1. Check for specific site keywords in spoken phrase (e.g. gmail, youtube, github)
-    urls_to_open = []
-    for site, site_url in SHORTCUTS.items():
-        if site in target_lower and site != "google":
-            if site_url not in urls_to_open:
-                urls_to_open.append(site_url)
-
-    if urls_to_open:
-        for url in urls_to_open:
-            _open_url(url)
-        return f"[SUCCESS] Opened web browser to: {', '.join(urls_to_open)}"
-
-    # 2. Direct URLs or domains
-    if target_lower.startswith("http://") or target_lower.startswith("https://"):
-        url = target_str
-    elif "." in target_str and " " not in target_str:
-        url = f"https://{target_str}"
-    elif "google" in target_lower or "browser" in target_lower or not target_str:
-        url = "https://www.google.com"
-    else:
-        # Strip common action prefixes ("can you search for", "look up", "find", "search")
-        clean_query = re.sub(r"^(can you|please|could you)?\s*(open|search for|search|look up|find|go to)\s*", "", target_str, flags=re.I).strip()
-        url = f"https://www.google.com/search?q={urllib.parse.quote(clean_query or target_str)}"
-
-    try:
-        _open_url(url)
-        return f"[SUCCESS] Opened web browser to {url}"
-    except Exception as e:
-        return f"[ERROR] Failed to open browser: {e}"
 
 
 def handle_missing_tool_prompt(action_name="requested_action"):

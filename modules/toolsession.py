@@ -12,12 +12,15 @@ With no vault configured nothing is granted, so every file tool refuses and says
 """
 
 import os
+import re
 import sys
+import urllib.parse
 
 from modules.auditlog import AuditLog
 from modules.broker import Broker
 from modules.toolreg import Registry, Tool
 from modules.undo import UndoError, UndoStore
+from skills.apps.tools import register as register_apps
 from skills.files.tools import register as register_files
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -77,12 +80,15 @@ def legacy_tools(vault_path=None):
     ]
 
 
-def build_broker(workdir, grants, asker=None, data_dir=None, vault_path=None):
+def build_broker(workdir, grants, asker=None, data_dir=None, vault_path=None, launcher=None, apps_source=None):
+    """`launcher` and `apps_source` are for tests and the evaluation, so nothing opens a window; the live CLI
+    leaves them out and gets the real ones."""
     data_dir = data_dir or DEFAULT_DATA_DIR
     os.makedirs(data_dir, exist_ok=True)
     reg = Registry()
     if workdir:
         register_files(reg, workdir)
+    register_apps(reg, workdir or os.getcwd(), launcher=launcher, apps_source=apps_source)
     for t in legacy_tools(vault_path=vault_path or workdir):
         reg.register(t)
     return Broker(reg, AuditLog(os.path.join(data_dir, "audit.jsonl")), UndoStore(os.path.join(data_dir, "undo")),
@@ -134,3 +140,31 @@ def undo_last(broker):
         return "Nothing to undo."
     entry_id, done = got
     return f"Undid {entry_id}: " + "; ".join(done)
+
+
+_SITES = {"gmail": "https://mail.google.com", "mail": "https://mail.google.com", "youtube": "https://www.youtube.com",
+          "github": "https://github.com", "reddit": "https://www.reddit.com", "twitter": "https://x.com",
+          "chatgpt": "https://chatgpt.com"}
+_GOOGLE = "https://www.google.com"
+
+
+def urls_for_request(text):
+    """What the old `open_browser` did with free text, as a pure function: the addresses to open.
+
+    The addresses are then opened with the `open_url` tool, which refuses any scheme but http and https and any
+    host on this machine or network, so this convenience cannot be used to get round those rules. It never opens
+    anything itself. Always returns at least one address, and every one starts with http:// or https://."""
+    t = (text or "").strip()
+    low = t.lower()
+    found = [url for site, url in _SITES.items() if site in low]
+    if found:
+        return list(dict.fromkeys(found))
+    if low.startswith(("http://", "https://")):
+        return [t]
+    if "." in t and " " not in t:
+        return [f"https://{t}"]
+    if not t or "google" in low or "browser" in low:
+        return [_GOOGLE]
+    query = re.sub(r"^(can you|please|could you)?\s*(open|search for|search|look up|find|go to)\s*", "", t,
+                   flags=re.I).strip()
+    return [f"{_GOOGLE}/search?q={urllib.parse.quote(query or t)}"]

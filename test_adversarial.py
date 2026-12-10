@@ -828,7 +828,8 @@ class TestAgentLoop(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         vault = os.path.join(tmp, "vault")
         os.makedirs(vault)
-        self.broker = build_broker(vault, [vault], data_dir=os.path.join(tmp, "data"))
+        self.broker = build_broker(vault, [vault], data_dir=os.path.join(tmp, "data"),
+                                   launcher=lambda kind, target: None, apps_source=lambda: [])
         self.execute_action = lambda action, action_input: call_tool(self.broker, action, action_input)
         self.run_loop = lambda *a, **kw: run_agent_loop(*a, broker=self.broker, **kw)
 

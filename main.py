@@ -532,17 +532,16 @@ def main():
                     target=params.get("target", "")
                 )
             elif intent == "open_app":
-                from modules.tools_extension import open_app
+                # Through the broker, like every other tool: the name is looked up in the Start menu and a name
+                # that is not there is a refusal, not a prompt to write code (docs/APPS.md).
+                from modules.toolsession import get_broker
                 app_name = params.get("app_name") or raw_text
-                res = open_app(app_name)
-                if "[CAPABILITY_GAP:" in res:
-                    from modules.skill_builder import propose_and_build_skill
-                    return propose_and_build_skill(app_name, raw_text, model_id=model_id)
-                return res
+                return get_broker(OBSIDIAN_VAULT_PATH).call("open_app", {"name": app_name}).text
             elif intent in ("open_browser", "google", "browser"):
-                from modules.tools_extension import open_browser
+                from modules.toolsession import get_broker, urls_for_request
+                broker = get_broker(OBSIDIAN_VAULT_PATH)
                 target = params.get("target") or raw_text
-                return open_browser(target)
+                return "\n".join(broker.call("open_url", {"url": u}).text for u in urls_for_request(target))
             elif intent == "import_contacts" or raw_text.startswith("import_contacts") or raw_text.startswith("import contacts"):
                 from modules.tools_extension import import_contacts_to_registry
                 c_file = target_file or params.get("file_path") or raw_text.split()[-1]

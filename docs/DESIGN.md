@@ -91,7 +91,7 @@ First skills: `files`, `apps` (open an app, a folder or a link), `notes`, `quiz`
 | memory and task log concepts | `voice_activation.py` (online speech input) | |
 | adversarial test suite | `tools_extension.py` (one big dispatch) | |
 
-`python_repl` (`eval`/`exec`) and `open_app` (`shell=True`) were not audited. They are replaced, not fixed.
+`python_repl` (`eval`/`exec`) and `open_app` (`shell=True`) were not audited. They are replaced, not fixed. Done 2026-12-10: `python_repl` is deleted, and `open_app` is replaced by the `apps` skill (`docs/APPS.md`).
 
 ## 6. Hardware profiles used for testing
 

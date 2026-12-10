@@ -17,6 +17,7 @@ from unittest import mock
 from modules import agent_loop, tools_extension
 from modules.auditlog import AuditLog
 from modules.toolsession import build_broker, cli_asker, get_broker, undo_last
+from skills.apps.tools import AppEntry
 
 
 def react(action, action_input):
@@ -42,7 +43,10 @@ class Vault(unittest.TestCase):
             f.write("top secret")
         self.asked = []
         self.answer = False
-        self.broker = build_broker(self.vault, [self.vault], asker=self.ask, data_dir=self.data)
+        self.launched = []      # the stub launcher records what would have been opened; no test opens a window
+        self.broker = build_broker(self.vault, [self.vault], asker=self.ask, data_dir=self.data,
+                                   launcher=lambda kind, target: self.launched.append((kind, target)),
+                                   apps_source=lambda: [AppEntry("Calculator", "calc!App")])
 
     def ask(self, question):
         self.asked.append(question)
@@ -142,12 +146,16 @@ class HolesStayClosed(Vault):
         self.assertIn("no tool named", prompts[1].lower())
         self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
 
-    def test_open_app_is_not_reachable_from_the_loop(self):
-        with mock.patch.object(tools_extension, "open_app") as opener, \
-                mock.patch.object(tools_extension, "open_browser") as browser:
-            self.loop(react("open_app", "calc"), react("open_browser", "evil.example"), FINAL)
-        opener.assert_not_called()
-        browser.assert_not_called()
+    def test_open_app_in_the_loop_is_the_broker_tool_and_the_old_one_is_gone(self):
+        # The old open_app ran anything on PATH. What the loop can reach now is the tool that looks the name up in
+        # the Start menu list, and `open_browser` does not exist at all.
+        self.assertFalse(hasattr(tools_extension, "open_app"))
+        self.assertFalse(hasattr(tools_extension, "open_browser"))
+        _, prompts = self.loop(react("open_browser", "evil.example"), react("open_app", "cmd.exe"),
+                               react("open_app", "calculator"), FINAL)
+        self.assertIn("no tool named", prompts[1].lower())
+        self.assertEqual(self.launched, [("app", "calc!App")])
+        self.assertEqual([r["decision"] for r in self.audit()], ["blocked", "blocked", "ran"])
 
     def test_the_old_auto_approved_write_function_is_gone(self):
         self.assertFalse(hasattr(tools_extension, "write_file"))
@@ -161,9 +169,10 @@ class HolesStayClosed(Vault):
 
     def test_the_prompt_lists_the_broker_tools_and_none_of_the_removed_ones(self):
         _, prompts = self.loop(FINAL)
-        for name in ("read_file", "write_file", "delete_file", "summarize", "vector_search"):
+        for name in ("read_file", "write_file", "delete_file", "summarize", "vector_search",
+                     "open_app", "open_url", "open_path"):
             self.assertIn(name, prompts[0])
-        for name in ("python_repl", "open_app", "open_browser", "create_skill"):
+        for name in ("python_repl", "open_browser", "create_skill"):
             self.assertNotIn(name, prompts[0])
         self.assertIn('"path"', prompts[0])       # the argument names are shown, so the model can write JSON
 
@@ -254,7 +263,8 @@ class Undo(Vault):
 
     def test_undo_is_refused_when_the_path_is_no_longer_granted(self):
         self.broker.call("write_file", {"path": "notes/a.txt", "content": "changed\n"})
-        narrower = build_broker(self.vault, [os.path.join(self.vault, "other")], data_dir=self.data)
+        narrower = build_broker(self.vault, [os.path.join(self.vault, "other")], data_dir=self.data,
+                                launcher=lambda k, t: None, apps_source=lambda: [])
         self.assertIn("Could not undo", undo_last(narrower))
         self.assertEqual(self.read("notes/a.txt"), "changed\n")
 
