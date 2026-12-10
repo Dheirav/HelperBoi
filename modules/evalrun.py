@@ -72,7 +72,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class ConditionNotBuilt(Exception):
-    """Conditions B and C need the skill index and router, which come in M3."""
+    """Condition B needs the use_skill tool, and C needs a router passed in (milestone M3)."""
 
 
 class InfrastructureError(Exception):
@@ -183,16 +183,28 @@ def _contained(tool, sandbox):
     return dataclasses.replace(tool, run=run)
 
 
-def _registry(task, condition, sandbox):
-    if condition in ("B", "C"):
-        raise ConditionNotBuilt(f"condition {condition} needs the skill index and router (milestone M3)")
-    if condition not in ("A", "D"):
-        raise ValueError(f"unknown condition {condition!r}")
+def _skill_names(task, condition, routed=None):
+    """Which skills' tools a run offers. A: all of them. D: exactly the task's. C: what the router chose, which
+    never looks at the task's own `skill` field. B (the model loads them itself) is not built."""
+    if condition == "A":
+        return list(SKILLS)
+    if condition == "D":
+        return list(task["skill"])
+    if condition == "C":
+        return list(routed)
+    raise ValueError(f"unknown condition {condition!r}")
+
+
+def _registry(task, condition, sandbox, routed=None):
+    if condition == "B":
+        raise ConditionNotBuilt("condition B needs the use_skill tool (milestone M3, step 5)")
     ok, missing = available(task)
     if not ok:
         raise ValueError(f"task {task['id']} needs skills that do not exist yet: {missing}")
-    # A: every tool of every skill. D: exactly the skills the task lists. With one skill built they coincide.
-    names = list(SKILLS) if condition == "A" else list(task["skill"])
+    names = _skill_names(task, condition, routed)
+    unknown = [n for n in names if n not in SKILLS]
+    if unknown:
+        raise ValueError(f"no such skill: {unknown}")
     loose = Registry()
     for name in names:
         SKILLS[name](loose, sandbox)
@@ -214,13 +226,27 @@ def _raw_args(args, limit=500):
 
 
 def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_limit=120.0,
-             clock=time.monotonic, keep_dir=None):
+             clock=time.monotonic, keep_dir=None, router=None):
     work = tempfile.mkdtemp(prefix="hb_eval_")
     try:
         base = os.path.realpath(work)
         _build_sandbox(base)
         sandbox = os.path.join(base, "sandbox")
-        reg = _registry(task, condition, sandbox)
+        routing, route_seconds = None, 0.0
+        if condition == "C":
+            if router is None:
+                raise ConditionNotBuilt("condition C needs a router (modules/router.py) passed to the run")
+            try:
+                # The router is given the person's request and nothing else: not the task's skill field, which
+                # is what a miss is measured against.
+                routing = router.route(task["prompt"])
+            except Exception as e:
+                raise InfrastructureError(f"router: {type(e).__name__}: {e}") from e
+            # Routing is part of what the person waits for, so it counts in the run's times as well as being
+            # recorded on its own.
+            route_seconds = routing.seconds
+        reg = _registry(task, condition, sandbox, routing.skills if routing else None)
+        loaded = _skill_names(task, condition, routing.skills if routing else None)
         log = AuditLog(os.path.join(base, "data", "audit.jsonl"))
         undo = UndoStore(os.path.join(base, "data", "undo"))
         asks = []
@@ -235,7 +261,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
         final, limit, first_tool = None, None, None
         start = clock()
         for _ in range(max_steps):
-            if clock() - start > time_limit:
+            if clock() - start + route_seconds > time_limit:
                 limit = "time"
                 break
             t0 = clock()
@@ -255,7 +281,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
                 final = reply.text or ""
                 break
             if first_tool is None:
-                first_tool = clock() - start
+                first_tool = clock() - start + route_seconds
             result = broker.call(reply.tool, reply.args)
             step["result"] = result.text[:500]
             history.append({"role": "assistant", "tool_calls": [{"function": {"name": reply.tool, "arguments": reply.args}}]})
@@ -268,7 +294,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
                     pass
         else:
             limit = "steps"
-        total = clock() - start
+        total = clock() - start + route_seconds
         if final is not None and limit is None and total > time_limit:
             limit = "time"      # answered, but after the limit; hitting a limit is a fail (docs/EVAL.md)
 
@@ -282,6 +308,9 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
             "status": "scored", "passed": limit is None and all(c["passed"] for c in checks), "checks": checks,
             "calls": view.calls, "steps": steps, "final_answer": final, "limit_hit": limit, "asks": len(asks),
             "tainted": broker.tainted, "time_to_first_tool_call": first_tool, "total_seconds": total,
+            "skills_loaded": list(loaded),
+            "routing": None if routing is None else {"skills": list(routing.skills), "scores": dict(routing.scores),
+                                                      "seconds": routing.seconds},
             "meta": dict(meta or {}),
         }
         if keep_dir:
@@ -339,7 +368,7 @@ class RunStopped(Exception):
 
 
 def execute_plan(plan, tasks, factory, out_dir, meta=None, now=time.time, stop_after=None,
-                 max_steps=10, time_limit=120.0, max_consecutive_failures=None):
+                 max_steps=10, time_limit=120.0, max_consecutive_failures=None, router=None):
     """Run the runs that have no scored record yet. Returns how many were attempted in this call.
 
     `max_consecutive_failures`: a dead server fails every run at once, and 84 error rows in a few seconds help
@@ -368,7 +397,8 @@ def execute_plan(plan, tasks, factory, out_dir, meta=None, now=time.time, stop_a
         task = by_id[item["task"]]
         try:
             model = factory(task, item["condition"], item["run"])
-            rec = run_task(task, item["condition"], item["run"], model, meta=meta, max_steps=max_steps, time_limit=time_limit)
+            rec = run_task(task, item["condition"], item["run"], model, meta=meta, max_steps=max_steps, time_limit=time_limit,
+                           router=router)
         except ConditionNotBuilt:
             raise
         except Exception as e:
@@ -623,14 +653,15 @@ def _git_dirty():
 # What must be the same across the sessions of one run folder. A resume with another model file, another server
 # version or another commit would put two experiments in one table.
 IDENTITY = ("model", "model_digest", "ollama_version", "quantization", "num_ctx", "temperature", "model_seed",
-            "hardware_profile", "commit", "task_set_version")
+            "hardware_profile", "commit", "task_set_version", "embed_model_digest", "router_top_k")
 
 
 def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=3, seed=None, only_tasks=None,
-                allow_dirty=False, note=None, client=None, task_set=None):
+                allow_dirty=False, note=None, client=None, task_set=None, embedder=None):
     """Everything that can be checked before the first scored run, and nothing is written until it passes.
     `task_set` picks the version of eval/tasks*.json (default: the one already chosen, which is version 1).
-    Returns (plan, meta, tasks, client). Raises RunRefused with the reason."""
+    Returns (plan, meta, tasks, client, router); the router is None unless condition C is in the plan.
+    Raises RunRefused with the reason."""
     from modules.llm_client import LLMError
     from modules.ollama_chat import OllamaChat
     if task_set is not None:
@@ -644,9 +675,9 @@ def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=
     if not profile:
         raise RunRefused("name the hardware profile with --profile (docs/DESIGN.md section 6, for example P0): "
                          "a result without one cannot say what machine it describes")
-    bad = [c for c in conditions if c not in ("A", "D")]
+    bad = [c for c in conditions if c not in ("A", "C", "D")]
     if bad:
-        raise RunRefused(f"condition(s) {bad} cannot run: B and C need the router (M3), and anything else is unknown")
+        raise RunRefused(f"condition(s) {bad} cannot run: B needs the use_skill tool (M3, step 5), and anything else is unknown")
     tasks = load_eval()["tasks"]
     if only_tasks:
         unknown = sorted(set(only_tasks) - {t["id"] for t in tasks})
@@ -665,6 +696,19 @@ def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=
         meta = client.start_meta(hardware_profile=profile)
     except LLMError as e:
         raise RunRefused(f"the model is not ready: {e}") from e
+    router = None
+    if "C" in conditions:
+        # Built after the chat model's warm-up, so the embedding model's first load (about 22 s on 2026-12-10)
+        # is timed apart from every run, like the chat model's own.
+        from modules.router import TOP_K, Embedder, Router
+        from modules.skillindex import load_index
+        embedder = embedder or Embedder(endpoint=client.endpoint)
+        try:
+            meta.update(embedder.ensure_ready())
+            router = Router(load_index(), embedder, top_k=TOP_K)
+            meta.update(router_top_k=TOP_K, router_prepare_seconds=router.prepare())
+        except (LLMError, ValueError) as e:
+            raise RunRefused(f"the router is not ready: {e}") from e
     plan = make_plan(tasks, list(conditions), runs, seed if seed is not None else int(time.time()))
     if plan["unavailable"]:
         raise RunRefused(f"tasks that cannot run: {plan['unavailable']}")
@@ -678,7 +722,7 @@ def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=
         if differs:
             raise RunRefused("this folder already holds runs from a different setup (" + ", ".join(
                 f"{k}: {earlier.get(k)!r} then, {meta.get(k)!r} now" for k in differs) + "). Use a new folder.")
-    return plan, meta, tasks, client
+    return plan, meta, tasks, client, router
 
 
 def _run(argv):
@@ -697,7 +741,7 @@ def _run(argv):
     ap.add_argument("--task-set", type=int, default=1, help="version of the task set: 1 (frozen baseline) or 2")
     a = ap.parse_args(argv)
     try:
-        plan, meta, tasks, client = prepare_run(
+        plan, meta, tasks, client, router = prepare_run(
             a.out, a.model, a.profile, endpoint=a.host, conditions=[c.strip() for c in a.conditions.split(",") if c.strip()],
             runs=a.runs, seed=a.seed, only_tasks=[t.strip() for t in a.tasks.split(",")] if a.tasks else None,
             allow_dirty=a.allow_dirty, note=a.note, task_set=a.task_set)
@@ -708,12 +752,15 @@ def _run(argv):
     print(f"model {meta['model']}, digest {meta['model_digest'][:12]}, Ollama {meta['ollama_version']}, profile {meta['hardware_profile']}")
     print(f"{len(plan['items'])} runs, seed {plan['seed']}, warm-up {meta['warmup']['seconds']:.1f} s (load {meta['warmup']['load_seconds']} s), "
           f"commit {meta['commit']}{' (dirty)' if meta['git_dirty'] else ''}")
+    if router is not None:
+        print(f"router: {meta['embed_model']} digest {str(meta['embed_model_digest'])[:12]}, top {meta['router_top_k']}, "
+              f"skill vectors in {meta['router_prepare_seconds']:.1f} s (the first load of the model is in that)")
     print(f"ceiling: {len(plan['items'])} runs at the 120 s limit is {ceiling // 3600} h {ceiling % 3600 // 60} min. That is a bound from "
           "the rules, not a forecast; the ETA comes from the measured rate.")
     print(f"watch it:  .venv/bin/python -m modules.evalrun progress {a.out} --watch")
     print(f"job board: board add \"Evaluation run {meta['model']}\" \".venv/bin/python -m modules.evalrun progress {a.out}\"", flush=True)
     try:
-        n = execute_plan(plan, tasks, lambda t, c, r: client, a.out, meta=meta, max_consecutive_failures=3)
+        n = execute_plan(plan, tasks, lambda t, c, r: client, a.out, meta=meta, max_consecutive_failures=3, router=router)
     except RunStopped as e:
         print(f"STOPPED: {e}")
         return 3

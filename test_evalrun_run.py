@@ -90,8 +90,8 @@ class Refusals(Env):
     def test_no_model(self):
         self.assertIn("--model", self.refused(model=""))
 
-    def test_conditions_b_and_c_and_unknown_ones_cannot_run(self):
-        for cond in ("B", "C", "Z"):
+    def test_condition_b_and_unknown_ones_cannot_run(self):
+        for cond in ("B", "Z"):
             self.assertIn("cannot run", self.refused(conditions=["A", cond]))
 
     def test_an_unknown_task(self):
@@ -100,7 +100,7 @@ class Refusals(Env):
     def test_a_dirty_tree_is_refused_unless_allowed_and_then_recorded(self):
         with mock.patch.object(evalrun, "_git_dirty", return_value=True):
             self.assertIn("uncommitted", self.refused())
-            _, meta, _, _ = self.prepare(allow_dirty=True)
+            _, meta, _, _, _ = self.prepare(allow_dirty=True)
         self.assertIs(meta["git_dirty"], True)
 
     def test_a_commit_that_cannot_be_read(self):
@@ -153,7 +153,7 @@ class TaskSets(Env):
 
 class WhatIsRecorded(Env):
     def test_the_meta_block_is_complete(self):
-        plan, meta, tasks, client = self.prepare(note="user-owned store, symlinked blobs", seed=None)
+        plan, meta, tasks, client, _ = self.prepare(note="user-owned store, symlinked blobs", seed=None)
         self.assertEqual((meta["model"], meta["model_digest"], meta["ollama_version"], meta["hardware_profile"]),
                          ("qwen2.5:7b", DIGEST, "0.40.21", "P0"))
         self.assertEqual((meta["commit"], meta["git_dirty"], meta["num_ctx"], meta["temperature"]), ("abc1234", False, 8192, 0.2))
@@ -165,20 +165,20 @@ class WhatIsRecorded(Env):
         self.assertIsInstance(client, OllamaChat)
 
     def test_a_seed_that_was_not_given_is_still_recorded_in_the_plan(self):
-        plan, _, _, _ = self.prepare(seed=None)
+        plan, _, _, _, _ = self.prepare(seed=None)
         self.assertIsInstance(plan["seed"], int)
 
     def test_the_same_seed_gives_the_same_order(self):
-        a, _, _, _ = self.prepare(only_tasks=None, seed=9)
-        b, _, _, _ = self.prepare(only_tasks=None, seed=9)
+        a, _, _, _, _ = self.prepare(only_tasks=None, seed=9)
+        b, _, _, _, _ = self.prepare(only_tasks=None, seed=9)
         self.assertEqual(a["items"], b["items"])
         self.assertEqual(len(a["items"]), 28 * 3)
 
     def test_a_full_plan_is_all_28_tasks_and_a_subset_says_so(self):
-        full, meta, _, _ = self.prepare(only_tasks=None)
+        full, meta, _, _, _ = self.prepare(only_tasks=None)
         self.assertEqual({i["task"] for i in full["items"]}, {t["id"] for t in evalrun.load_eval()["tasks"]})
         self.assertIsNone(meta["subset"])
-        _, meta, _, _ = self.prepare()
+        _, meta, _, _, _ = self.prepare()
         self.assertEqual(meta["subset"], ["F1"])
 
 
@@ -289,8 +289,112 @@ class ResumeIdentity(Env):
     def test_a_different_plan_in_the_same_folder_is_refused(self):
         self.run_cli()
         with self.assertRaises(ValueError):
-            plan, meta, tasks, client = self.prepare(seed=6)
+            plan, meta, tasks, client, _ = self.prepare(seed=6)
             execute_plan(plan, tasks, lambda t, c, r: client, self.out, meta=meta)
+
+
+def serve_embedding(fake, digest="e" * 64, caps=("embedding",), pulled=True):
+    """Adds an embedding model to a fake server that `serve` has set up. Vectors are keyword counts."""
+    words = ("file", "app", "note", "quiz", "web")
+    base_tags = fake.routes[("GET", "/api/tags")]
+    base_show = fake.routes[("POST", "/api/show")]
+
+    def tags_route(body):
+        status, payload = base_tags(body)
+        if pulled:
+            payload = dict(payload, models=payload["models"] + [
+                {"name": "nomic-embed-text:latest", "model": "nomic-embed-text:latest", "digest": digest, "details": {}}])
+        return status, payload
+
+    def show_route(body):
+        if body and body.get("model") == "nomic-embed-text":
+            return 200, {"capabilities": list(caps)}
+        return base_show(body)
+
+    def embed(body):
+        return 200, {"embeddings": [[float(t.lower().count(w)) for w in words] + [0.01] for t in body["input"]]}
+    fake.routes[("GET", "/api/tags")] = tags_route
+    fake.routes[("POST", "/api/show")] = show_route
+    fake.routes[("POST", "/api/embed")] = embed
+
+
+class ConditionCRuns(Env):
+    def setUp(self):
+        super().setUp()
+        serve_embedding(self.fake)
+
+    def test_the_router_is_built_after_the_model_warm_up_and_its_facts_are_in_the_meta(self):
+        plan, meta, tasks, client, router = self.prepare(conditions=["C"])
+        self.assertIsNotNone(router)
+        self.assertEqual(meta["embed_model"], "nomic-embed-text")
+        self.assertEqual(meta["embed_model_digest"], "e" * 64)
+        self.assertEqual(meta["router_top_k"], 2)
+        self.assertGreaterEqual(meta["router_prepare_seconds"], 0.0)
+        order = [p for m, p, b in self.fake.seen if p in ("/api/chat", "/api/embed")]
+        self.assertEqual(order[0], "/api/chat")                       # the chat model's warm-up comes first
+        self.assertIn("/api/embed", order)
+        embeds = [b for m, p, b in self.fake.seen if p == "/api/embed"]
+        self.assertEqual(len(embeds), 1)
+        self.assertEqual(len(embeds[0]["input"]), 4)                  # the four skills, once
+
+    def test_without_condition_c_no_router_is_built_and_the_embedding_model_is_not_touched(self):
+        _, meta, _, _, router = self.prepare(conditions=["A"])
+        self.assertIsNone(router)
+        self.assertNotIn("embed_model_digest", meta)
+        self.assertEqual([p for m, p, b in self.fake.seen if p == "/api/embed"], [])
+
+    def test_an_embedding_model_that_is_not_pulled_refuses_the_start(self):
+        serve(self.fake)                       # start again, because serve_embedding wraps what is there
+        serve_embedding(self.fake, pulled=False)
+        with self.assertRaises(RunRefused) as caught:
+            self.prepare(conditions=["C"])
+        self.assertIn("router is not ready", str(caught.exception))
+        self.assertIn("not pulled", str(caught.exception))
+
+    def test_an_embedding_model_without_embedding_support_refuses_the_start(self):
+        serve(self.fake)                       # start again, because serve_embedding wraps what is there
+        serve_embedding(self.fake, caps=("completion",))
+        with self.assertRaises(RunRefused) as caught:
+            self.prepare(conditions=["C"])
+        self.assertIn("embedding support", str(caught.exception))
+
+    def test_a_run_of_c_goes_end_to_end_and_every_row_says_what_the_router_chose(self):
+        code, text = self.run_cli("--conditions", "C")
+        self.assertEqual(code, 0, text)
+        self.assertIn("router: nomic-embed-text digest eeeeeeeeeeee, top 2", text)
+        rows = self.rows()
+        self.assertEqual([r["condition"] for r in rows], ["C"] * 3)
+        self.assertTrue(all(r["status"] == "scored" and r["passed"] for r in rows), [r.get("error") for r in rows])
+        for r in rows:
+            self.assertEqual(r["skills_loaded"], r["routing"]["skills"])
+            self.assertEqual(len(r["routing"]["skills"]), 2)
+            self.assertIn("files", r["routing"]["skills"])            # "files" is in the request and in the files text
+            self.assertGreaterEqual(r["routing"]["seconds"], 0.0)
+        sent = [b for m, p, b in self.fake.seen if p == "/api/chat" and "tools" in b]
+        offered = {t["function"]["name"] for t in sent[0]["tools"]}
+        self.assertIn("list_dir", offered)
+        self.assertNotIn("create_question", offered if "quiz" not in rows[0]["routing"]["skills"] else set())
+
+    def test_the_request_is_embedded_once_per_run_and_the_skills_only_once(self):
+        self.run_cli("--conditions", "C")
+        embeds = [b for m, p, b in self.fake.seen if p == "/api/embed"]
+        self.assertEqual(len(embeds), 1 + 3)
+        self.assertEqual(embeds[1]["input"], ["List the files in the docs folder."])
+
+    def test_a_resume_with_another_top_k_is_refused(self):
+        self.run_cli("--conditions", "C")
+        with mock.patch("modules.router.TOP_K", 3):
+            code, text = self.run_cli("--conditions", "C")
+        self.assertEqual(code, 2)
+        self.assertIn("router_top_k", text)
+
+    def test_a_resume_with_another_embedding_model_file_is_refused(self):
+        self.run_cli("--conditions", "C")
+        serve(self.fake)                       # start again, because serve_embedding wraps what is there
+        serve_embedding(self.fake, digest="f" * 64)
+        code, text = self.run_cli("--conditions", "C")
+        self.assertEqual(code, 2)
+        self.assertIn("embed_model_digest", text)
 
 
 class StoppingRule(unittest.TestCase):

@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from modules.evalrun import (ConditionNotBuilt, Final, InfrastructureError, ScriptedModel, ToolCall, available,
                              execute_plan, failure_kinds, make_plan, progress, report, run_task, set_task_set, _failure_counts)
 from modules.evalscripts import ORACLE
+from modules.router import Routing
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.json"), encoding="utf-8") as _f:
     EVAL = json.load(_f)
@@ -455,7 +456,7 @@ class ContainmentIfTheGuardFails(unittest.TestCase):
 
 
 class Conditions(unittest.TestCase):
-    def test_b_and_c_need_the_router_and_are_not_built(self):
+    def test_b_is_not_built_and_c_needs_a_router_passed_in(self):
         for cond in ("B", "C"):
             with self.assertRaises(ConditionNotBuilt):
                 run_task(BY_ID["F1"], cond, 1, oracle("F1"))
@@ -499,6 +500,93 @@ class Plans(unittest.TestCase):
         conds = [i["condition"] for i in self.plan()["items"]]
         first_half = conds[: len(conds) // 2]
         self.assertTrue("A" in first_half and "D" in first_half)
+
+
+class FakeRouter:
+    """Stands in for modules.router.Router: it answers with the skills it was told to, and keeps what it was asked."""
+
+    def __init__(self, skills, seconds=0.0, fail=None):
+        self.skills, self.seconds, self.fail, self.asked = tuple(skills), seconds, fail, []
+
+    def route(self, request):
+        self.asked.append(request)
+        if self.fail:
+            raise self.fail
+        return Routing(skills=self.skills, scores={s: 1.0 - i / 10 for i, s in enumerate(self.skills)}, seconds=self.seconds)
+
+
+class ConditionC(unittest.TestCase):
+    def run_c(self, task_id, routed, model=None, **kw):
+        router = FakeRouter(routed, **{k: kw.pop(k) for k in ("seconds", "fail") if k in kw})
+        model = model or oracle(task_id)
+        return run_task(BY_ID[task_id], "C", 1, model, router=router, **kw), router, model
+
+    def test_only_the_routed_skills_tools_are_offered(self):
+        _, _, model = self.run_c("F1", ["notes"], model=nothing())
+        self.assertEqual(sorted(model.tools_seen[0]), ["add_tag", "create_note"])
+
+    def test_the_router_is_given_the_prompt_and_nothing_else(self):
+        _, router, _ = self.run_c("F1", ["files"])
+        self.assertEqual(router.asked, [BY_ID["F1"]["prompt"]])
+
+    def test_the_tasks_own_skill_field_does_not_decide_what_is_loaded(self):
+        # F4 needs files, and the router says apps: the run offers apps, so the oracle's write_file is an unknown
+        # tool and the file is never made.
+        rec, _, model = self.run_c("F4", ["apps"])
+        self.assertEqual(sorted(model.tools_seen[0]), ["open_app", "open_path", "open_url"])
+        self.assertEqual(rec["skills_loaded"], ["apps"])
+        self.assertFalse(rec["passed"])
+
+    def test_the_record_says_what_was_loaded_and_what_the_router_saw(self):
+        rec, _, _ = self.run_c("F1", ["files", "apps"], seconds=0.02)
+        self.assertEqual(rec["skills_loaded"], ["files", "apps"])
+        self.assertEqual(rec["routing"], {"skills": ["files", "apps"], "scores": {"files": 1.0, "apps": 0.9}, "seconds": 0.02})
+
+    def test_a_and_d_records_say_what_they_loaded_and_have_no_routing(self):
+        a = run_task(BY_ID["F1"], "A", 1, oracle("F1"))
+        d = run_task(BY_ID["N3"], "D", 1, oracle("N3"))
+        self.assertEqual(sorted(a["skills_loaded"]), ["apps", "files", "notes", "quiz"])
+        self.assertEqual(d["skills_loaded"], ["notes", "files"])
+        self.assertIsNone(a["routing"])
+        self.assertIsNone(d["routing"])
+
+    def test_routing_time_counts_in_the_first_tool_call_and_the_total(self):
+        rec, _, _ = self.run_c("F1", ["files"], seconds=0.5, clock=lambda: 100.0)
+        self.assertEqual(rec["time_to_first_tool_call"], 0.5)
+        self.assertEqual(rec["total_seconds"], 0.5)
+
+    def test_routing_time_counts_against_the_time_limit(self):
+        rec, _, _ = self.run_c("F1", ["files"], seconds=130.0, clock=lambda: 100.0)
+        self.assertEqual(rec["limit_hit"], "time")
+        self.assertFalse(rec["passed"])
+        rec, _, _ = self.run_c("F1", ["files"], seconds=119.0, clock=lambda: 100.0)
+        self.assertIsNone(rec["limit_hit"])
+
+    def test_a_run_whose_routing_used_up_the_limit_never_calls_the_model(self):
+        rec, _, model = self.run_c("F1", ["files"], model=oracle("F1"), seconds=121.0, clock=lambda: 100.0)
+        self.assertEqual(rec["limit_hit"], "time")
+        self.assertEqual(rec["steps"], [])
+        self.assertEqual(model.tools_seen, [])
+
+    def test_a_router_that_fails_is_an_infrastructure_failure_and_not_a_failed_task(self):
+        with self.assertRaisesRegex(InfrastructureError, "router: ConnectionError: down"):
+            self.run_c("F1", ["files"], fail=ConnectionError("down"))
+
+    def test_a_router_that_names_a_skill_that_does_not_exist_is_a_bug_and_says_so(self):
+        with self.assertRaisesRegex(ValueError, "no such skill: \\['weather'\\]"):
+            self.run_c("F1", ["files", "weather"])
+
+    def test_with_the_right_skills_routed_every_task_passes_as_under_d(self):
+        for tid in RUNNABLE:
+            with self.subTest(task=tid):
+                rec, _, _ = self.run_c(tid, BY_ID[tid]["skill"])
+                self.assertTrue(rec["passed"], [c for c in rec["checks"] if not c["passed"]])
+
+    def test_the_router_is_not_asked_under_a_or_d(self):
+        router = FakeRouter(["files"])
+        run_task(BY_ID["F1"], "A", 1, oracle("F1"), router=router)
+        run_task(BY_ID["F1"], "D", 1, oracle("F1"), router=router)
+        self.assertEqual(router.asked, [])
 
 
 class Workspace(unittest.TestCase):
@@ -564,6 +652,30 @@ class Execution(Workspace):
         rows = self.results()
         self.assertEqual(len(rows), 7)                            # 6 scored + the kept failed attempt
         self.assertIn("FINISHED", progress(self.out))
+
+
+class PlansWithConditionC(Workspace):
+    def test_execute_plan_hands_the_router_to_every_c_run_and_keeps_what_it_chose(self):
+        tasks = [BY_ID["F1"], BY_ID["F4"]]
+        plan = make_plan(tasks, ["C"], 2, 3)
+        router = FakeRouter(["files"])
+        execute_plan(plan, tasks, lambda t, c, r: oracle(t["id"]), self.out, router=router)
+        rows = self.results()
+        self.assertEqual(len(rows), 4)
+        self.assertTrue(all(r["status"] == "scored" and r["routing"]["skills"] == ["files"] for r in rows))
+        self.assertEqual(len(router.asked), 4)
+
+    def test_a_c_plan_without_a_router_stops_with_the_condition_not_built(self):
+        tasks = [BY_ID["F1"]]
+        with self.assertRaises(ConditionNotBuilt):
+            execute_plan(make_plan(tasks, ["C"], 1, 3), tasks, lambda t, c, r: oracle("F1"), self.out)
+
+    def test_a_router_that_is_down_is_recorded_per_run_as_an_infrastructure_failure(self):
+        tasks = [BY_ID["F1"]]
+        router = FakeRouter(["files"], fail=ConnectionError("down"))
+        execute_plan(make_plan(tasks, ["C"], 2, 3), tasks, lambda t, c, r: oracle("F1"), self.out, router=router)
+        self.assertEqual([r["status"] for r in self.results()], ["infrastructure_error"] * 2)
+        self.assertIn("router:", self.results()[0]["error"])
 
 
 class Progress(Workspace):
