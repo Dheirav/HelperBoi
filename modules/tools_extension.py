@@ -1,9 +1,6 @@
 """
 New Tools Extension Module for HelperBoi
 Provides:
-- read_file: Safely view file contents
-- write_file: Safely write content to a file with workspace path enforcement
-- python_repl: Evaluate Python expressions and logic safely
 - system_diagnose: Diagnostic audit of Ollama, VRAM, RAM, CPU, Vault & Git status
 """
 
@@ -38,85 +35,6 @@ def configured_vault_path():
             return to_linux_path(json.load(f).get("obsidian_vault_path") or "")
     except (OSError, ValueError):
         return ""
-
-
-def read_file(file_path):
-    """Safely read the content of a file within allowed paths."""
-    file_path = str(file_path).strip()
-    if not is_path_allowed(file_path):
-        return f"[SECURITY ERROR] File path '{file_path}' is outside allowed directories!"
-    file_path = normalize_path(file_path)
-    if not os.path.exists(file_path):
-        return f"[ERROR] File '{file_path}' does not exist!"
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read(5000)
-            return content if content else "(File is empty)"
-    except Exception as e:
-        return f"[ERROR] Failed to read file: {e}"
-
-
-def write_file(file_path, content=""):
-    """Safely write content to a file with path validation."""
-    file_path = str(file_path).strip()
-    if not is_path_allowed(file_path):
-        return f"[SECURITY ERROR] Write target '{file_path}' is outside allowed directories!"
-    file_path = normalize_path(file_path)
-    try:
-        ok = safe_write_file(file_path, content, approved=True)
-        if ok or os.path.exists(file_path):
-            return f"[SUCCESS] File written to '{file_path}'."
-        return f"[NOTICE] File write requested for '{file_path}' (Approval Queue)."
-    except Exception as e:
-        return f"[ERROR] Failed to write file: {e}"
-
-
-def python_repl(code_str):
-    """Safely evaluate Python code string and capture result or output."""
-    code_str = str(code_str).strip()
-    if not code_str:
-        return "(No python code provided)"
-
-    # Remove markdown code fences if present
-    if code_str.startswith("```"):
-        lines = code_str.splitlines()
-        if len(lines) > 2:
-            code_str = "\n".join(lines[1:-1])
-
-    old_stdout = sys.stdout
-    redirected_output = io.StringIO()
-    sys.stdout = redirected_output
-
-    safe_globals = {
-        "__builtins__": {
-            "abs": abs, "all": all, "any": any, "bin": bin, "bool": bool,
-            "chr": chr, "dict": dict, "dir": dir, "divmod": divmod, "enumerate": enumerate,
-            "filter": filter, "float": float, "format": format, "frozenset": frozenset,
-            "hex": hex, "int": int, "isinstance": isinstance, "issubclass": issubclass,
-            "len": len, "list": list, "map": map, "max": max, "min": min, "oct": oct,
-            "ord": ord, "pow": pow, "print": print, "range": range, "repr": repr,
-            "reversed": reversed, "round": round, "set": set, "slice": slice,
-            "sorted": sorted, "str": str, "sum": sum, "tuple": tuple, "zip": zip
-        }
-    }
-
-    try:
-        # Try evaluating as single expression first if no newlines
-        if "\n" not in code_str and not code_str.startswith("print"):
-            try:
-                res = eval(code_str, safe_globals)
-                if res is not None:
-                    return str(res)
-            except Exception:
-                pass
-
-        exec(code_str, safe_globals)
-        output = redirected_output.getvalue().strip()
-        return output if output else "[SUCCESS] Code executed."
-    except Exception as e:
-        return f"[PYTHON REPL ERROR]: {e}"
-    finally:
-        sys.stdout = old_stdout
 
 
 def system_diagnose(vault_path=None):

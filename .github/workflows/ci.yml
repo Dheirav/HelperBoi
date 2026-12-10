@@ -34,7 +34,7 @@ jobs:
         run: python -m unittest test_windows_paths -v
       - name: Tool registry, broker, undo, audit log and the files skill
         run: python -m unittest test_registry test_broker test_files_skill -v
-      - name: Evaluation runner and checks
-        run: python -m unittest test_evalchecks test_evalrun -v
+      - name: Evaluation runner, checks and the cutover
+        run: python -m unittest test_evalchecks test_evalrun test_cutover -v
       - name: Adversarial suite
         run: python -m unittest test_adversarial -v

@@ -818,28 +818,40 @@ class TestAgentLoop(unittest.TestCase):
     """Adversarial tests for modules/agent_loop.py"""
 
     def setUp(self):
-        from modules.agent_loop import execute_tool_action, run_agent_loop
-        self.execute_action = execute_tool_action
-        self.run_loop = run_agent_loop
+        # The loop's tool path is now the broker (cutover, docs/REGISTRY.md section 9). Each test gets its own
+        # broker over a throwaway vault, so none of them touches the project's memory/ folder or the network.
+        import shutil
+        import tempfile
+        from modules.agent_loop import call_tool, run_agent_loop
+        from modules.toolsession import build_broker
+        tmp = tempfile.mkdtemp(prefix="hb_adv_loop_")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        vault = os.path.join(tmp, "vault")
+        os.makedirs(vault)
+        self.broker = build_broker(vault, [vault], data_dir=os.path.join(tmp, "data"))
+        self.execute_action = lambda action, action_input: call_tool(self.broker, action, action_input)
+        self.run_loop = lambda *a, **kw: run_agent_loop(*a, broker=self.broker, **kw)
 
-    @patch('modules.agent_loop.vector_search')
-    @patch('modules.agent_loop.summarize')
-    def test_execute_empty_action_name(self, mock_sum, mock_vs):
+    def test_execute_empty_action_name(self):
         """Empty action name should not crash."""
         result = self.execute_action("", "some input")
         self.assertIsInstance(result, str)
 
-    @patch('modules.agent_loop.vector_search')
-    def test_execute_none_input_as_string(self, mock_vs):
+    def test_execute_none_input_as_string(self):
         """None action_input should be cast to string 'None'."""
         result = self.execute_action("unknown_action", None)
         self.assertIsInstance(result, str)
 
-    @patch('modules.agent_loop.vector_search')
-    def test_execute_dict_input(self, mock_vs):
+    def test_execute_dict_input(self):
         """Dict action_input should be safely stringified."""
         result = self.execute_action("unknown_action", {"key": "value"})
         self.assertIsInstance(result, str)
+
+    def test_execute_malformed_json_input_is_explained_not_run(self):
+        """Broken JSON for a tool with several arguments must not be guessed at."""
+        result = self.execute_action("write_file", '{"path": "a.txt", "content": ')
+        self.assertIn("JSON", result)
+        self.assertEqual(self.broker.log.read(), [])
 
     @patch('modules.agent_loop.call_ollama')
     def test_run_loop_zero_iterations(self, mock_llm):
@@ -876,10 +888,10 @@ class TestAgentLoop(unittest.TestCase):
             "Thought: I will give a final answer after reading the file.\nAction: read_file\nAction Input: notes.txt",
             "Thought: Done.\nAction: Final Answer\nAction Input: It says hello.",
         ]
-        with patch('modules.agent_loop.execute_tool_action', return_value="hello") as mock_tool:
+        with patch('modules.agent_loop.call_tool', return_value="hello") as mock_tool:
             result = self.run_loop("test goal", max_iterations=5)
         mock_tool.assert_called_once()
-        self.assertEqual(mock_tool.call_args[0][0], "read_file")
+        self.assertEqual(mock_tool.call_args[0][1], "read_file")
         self.assertEqual(mock_llm.call_count, 2)
         self.assertEqual(result, "It says hello.")
 
@@ -890,7 +902,7 @@ class TestAgentLoop(unittest.TestCase):
             "Thought: Search.\nAction: vector_search\nAction Input: how to write a final answer",
             "Thought: Done.\nAction: Final Answer\nAction Input: ok",
         ]
-        with patch('modules.agent_loop.execute_tool_action', return_value="found") as mock_tool:
+        with patch('modules.agent_loop.call_tool', return_value="found") as mock_tool:
             result = self.run_loop("test goal", max_iterations=5)
         mock_tool.assert_called_once()
         self.assertEqual(result, "ok")
@@ -899,7 +911,7 @@ class TestAgentLoop(unittest.TestCase):
     def test_run_loop_quoted_final_answer_action_stops(self, mock_llm):
         """The prompt writes 'Final Answer' in quotes, so a quoted Action still stops."""
         mock_llm.return_value = "Thought: Done.\nAction: 'Final Answer'\nAction Input: 42"
-        with patch('modules.agent_loop.execute_tool_action') as mock_tool:
+        with patch('modules.agent_loop.call_tool') as mock_tool:
             result = self.run_loop("test goal", max_iterations=5)
         mock_tool.assert_not_called()
         self.assertEqual(result, "42")
@@ -915,7 +927,7 @@ class TestAgentLoop(unittest.TestCase):
     def test_run_loop_max_iterations_reached(self, mock_llm):
         """Loop should stop after max_iterations, not infinite loop."""
         mock_llm.return_value = "Thought: Need more steps.\nAction: summarize\nAction Input: some text"
-        with patch('modules.agent_loop.execute_tool_action', return_value="Observation result"):
+        with patch('modules.agent_loop.call_tool', return_value="Observation result"):
             result = self.run_loop("test goal", max_iterations=2)
             self.assertEqual(mock_llm.call_count, 2)
 

@@ -398,9 +398,9 @@ def print_help():
     table.add_row("prefs", "View and edit user preferences")
     table.add_row("history", "Show recent assistant activity history")
     table.add_row("diagnose", "Run full system diagnostic health audit")
-    table.add_row("eval", "Evaluate Python logic or math expression safely")
-    table.add_row("read_file", "Safely view file content inside allowed paths")
-    table.add_row("write_file", "Safely write content to a file")
+    table.add_row("read_file", "View a file inside the vault")
+    table.add_row("write_file", "Write a file inside the vault (the old version is kept for undo)")
+    table.add_row("undo", "Put back the file as it was before the last change")
     table.add_row("voice", "Launch interactive voice input & speech synthesis mode")
     table.add_row("speak <text>", "Synthesize and speak text out loud using Windows SAPI5")
     table.add_row("clear", "Clear terminal screen")
@@ -612,19 +612,19 @@ def main():
             elif cmd in ("diagnose", "health"):
                 from modules.tools_extension import system_diagnose
                 console.print(system_diagnose(vault_path=OBSIDIAN_VAULT_PATH))
-            elif cmd in ("eval", "python", "repl"):
-                from modules.tools_extension import python_repl
-                expr = input("Enter Python code/expression to evaluate: ").strip()
-                console.print(python_repl(expr))
             elif cmd in ("read_file", "read"):
-                from modules.tools_extension import read_file
+                # Through the broker, like every model-reachable tool: guard, audit log, undo (docs/REGISTRY.md).
+                from modules.toolsession import get_broker
                 path = input("Enter file path to read: ").strip()
-                console.print(read_file(path))
+                console.print(get_broker(OBSIDIAN_VAULT_PATH).call("read_file", {"path": path}).text, markup=False)
             elif cmd in ("write_file", "write"):
-                from modules.tools_extension import write_file
+                from modules.toolsession import get_broker
                 path = input("Enter target file path: ").strip()
                 content = input("Enter file content: ").strip()
-                console.print(write_file(path, content))
+                console.print(get_broker(OBSIDIAN_VAULT_PATH).call("write_file", {"path": path, "content": content}).text, markup=False)
+            elif cmd == "undo":
+                from modules.toolsession import get_broker, undo_last
+                console.print(undo_last(get_broker(OBSIDIAN_VAULT_PATH)), markup=False)
             elif cmd in ("pull_model", "pull"):
                 m_name = input("Enter Ollama model tag to pull (e.g. qwen2.5-coder:7b): ").strip()
                 if m_name:

@@ -6,68 +6,66 @@ Executes multi-step reasoning and tool-chaining (Thought -> Action -> Action Inp
 import json
 import logging
 import re
-import os
 from modules.llm_client import call_ollama
 from modules.model_router import get_llm_model, select_best_model_for_task
-from modules.intent_classifier import get_known_intents
-from modules import vector_search, code_explain, refactor, polish, summarize, tools_extension
-from modules.skill_engine import list_skills, execute_skill
 
 logger = logging.getLogger("helperboi.agent_loop")
 
 
-def execute_tool_action(action_name, action_input, vault_path=None):
-    """
-    Execute a tool action by name (built-in or custom skill) and return string observation.
-    """
-    action_name = action_name.lower().strip()
-    input_str = str(action_input).strip()
-
-    try:
-        if action_name == "vector_search":
-            results = vector_search.search(input_str, top_k=3, vault_path=vault_path, verbose=False)
-            return f"Found {len(results)} search results: {results}"
-        elif action_name == "summarize":
-            return summarize.summarize_note(input_str)
-        elif action_name == "polish":
-            return polish.polish_note(input_str)
-        elif action_name == "code_explain":
-            return code_explain.explain_code(input_str)
-        elif action_name == "refactor":
-            return refactor.refactor_code(input_str)
-        elif action_name in ("read_file", "read"):
-            return tools_extension.read_file(input_str)
-        elif action_name in ("write_file", "write"):
-            # Check if input has 'file_path|content' or raw path
-            if "|" in input_str:
-                parts = input_str.split("|", 1)
-                return tools_extension.write_file(parts[0], parts[1])
-            return tools_extension.write_file(input_str, "")
-        elif action_name in ("python_repl", "eval", "calc", "python"):
-            return tools_extension.python_repl(input_str)
-        elif action_name in ("diagnose", "system_diagnose", "health"):
-            return tools_extension.system_diagnose(vault_path=vault_path)
-        elif action_name in ("open_browser", "browser", "google"):
-            return tools_extension.open_browser(input_str)
-        elif action_name in ("open_app", "launch_app", "app"):
-            res = tools_extension.open_app(input_str)
-            if "[CAPABILITY_GAP:" in res:
-                from modules.skill_builder import propose_and_build_skill
-                return propose_and_build_skill(input_str, input_str)
-            return res
-        elif action_name in list_skills():
-            return execute_skill(action_name, input_text=input_str)
-        elif os.path.exists(input_str):
-            return tools_extension.read_file(input_str)
-        else:
-            from modules.skill_builder import propose_and_build_skill
-            return propose_and_build_skill(action_name, input_str)
-    except Exception as e:
-        logger.error(f"Tool execution failed for '{action_name}': {e}")
-        return f"Error executing tool '{action_name}': {e}"
+def describe_tools(registry):
+    """One line per tool, with the argument names and types, so the model can write the JSON the broker needs."""
+    lines = []
+    for name in registry.names():
+        tool = registry.get(name)
+        props = tool.schema.get("properties", {})
+        args = ", ".join(f'"{k}": {v.get("type", "any")}' for k, v in props.items())
+        lines.append(f"- {name} {{{args}}}: {tool.description}")
+    return "\n".join(lines)
 
 
-def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None):
+def _parse_input(tool, raw):
+    """Turn the model's Action Input into the argument object the broker validates.
+
+    A JSON object is taken as it is (the first one, so trailing text the model adds is ignored). A bare
+    string is accepted only for a tool with exactly one string argument, because then there is no doubt
+    what it means. There is no other form: the old `path|content` split guessed, and a guess that decides
+    what gets written is the thing the broker exists to remove. Returns (args, error)."""
+    props = tool.schema.get("properties", {})
+    raw = raw.strip()
+    if raw.startswith("{"):
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(raw)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            return obj, None
+        return None, f"Action Input for {tool.name} was not valid JSON."
+    if not props:
+        return {}, None
+    only = next(iter(props))
+    if len(props) == 1 and props[only].get("type") == "string":
+        return {only: raw.strip("'\"")}, None
+    keys = ", ".join(props)
+    return None, f"Action Input for {tool.name} must be a JSON object with the keys: {keys}."
+
+
+def call_tool(broker, action, action_input):
+    """Run one model-chosen action through the broker and return the text the model is shown.
+
+    Everything the model can reach is a registered tool. An unknown name is a refusal and a log row, never
+    a guess: the old loop read any existing path it was handed and built a new skill for any name."""
+    name = str(action).strip().strip("'\". ").lower()
+    raw = "" if action_input is None else str(action_input)
+    if name in broker.registry.names():
+        args, error = _parse_input(broker.registry.get(name), raw)
+        if error:
+            return error
+    else:
+        args = {}
+    return broker.call(name, args).text      # an unknown name's refusal already lists the tools there are
+
+
+def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None, broker=None):
     """
     Execute a multi-step ReAct loop to achieve a complex goal.
     Returns: Final answer string.
@@ -76,8 +74,10 @@ def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-    known_tools = get_known_intents()
-    tools_desc = "\n".join([f"- {name}: {desc}" for name, desc in known_tools.items()])
+    if broker is None and max_iterations > 0:
+        from modules.toolsession import get_broker
+        broker = get_broker(vault_path)
+    tools_desc = describe_tools(broker.registry) if broker else ""
 
     model_info = get_llm_model(model_id or select_best_model_for_task("refactor", user_goal))
 
@@ -94,7 +94,8 @@ def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None):
             "Format your response EXACTLY as:\n"
             "Thought: <your step-by-step reasoning>\n"
             "Action: <tool_name (or 'Final Answer' when finished)>\n"
-            "Action Input: <input string to pass to tool or final response to user>\n\n"
+            "Action Input: <a JSON object with the tool's argument names, or for a tool with one text argument just that text; "
+            "or the final response to the user>\n\n"
             f"Goal: {user_goal}\n"
             f"Previous Steps:\n{history_str}\n\n"
             f"Step {i} Response:"
@@ -123,7 +124,7 @@ def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None):
                 return action_input
 
             # Execute tool and capture observation
-            observation = execute_tool_action(action, action_input, vault_path=vault_path)
+            observation = call_tool(broker, action, action_input)
             obs_str = f"Observation ({action}): {observation[:1000]}"
             print(f"[OBS] {obs_str}")
 

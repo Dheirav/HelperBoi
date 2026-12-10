@@ -143,7 +143,7 @@ What changes under WSL, and why:
 
 ### 🔐 Safety & Confirmation
 - Always asks before:
-  - Creating, modifying, deleting files **[✔️ Full: memory.py, CLI: approve, preview-diff, dry-run, safe_write_file, safe_delete_file]**
+  - Deleting a file always asks. Creating or changing a file in the vault runs with the old version kept, and asks once the session has read untrusted content **[✔️ Full: broker.py, undo.py, CLI: undo]**. The older approval queue still serves memory.py **[✔️ Full: memory.py, CLI: approve, preview-diff, dry-run, safe_write_file, safe_delete_file]**
   - Backing up vault **[✔️ Full: backup.py, CLI prompt]**
   - Running git operations **[✔️ Full: backup.py, CLI prompt]**
 - CLI approval system (`helperboi approve`) **[✔️ Full: memory.py, CLI: approve]**

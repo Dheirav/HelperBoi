@@ -21,7 +21,6 @@ BUILTIN_INTENTS = {
     "vector_search": "Perform semantic search over Obsidian notes or documents for a topic or query.",
     "analyze_notes": "Analyze vault notes for writing style, note types, statistics, and topics.",
     "backup": "Run Git backup of the vault.",
-    "python_repl": "Safely execute Python math calculations, logic evaluation, or script snippets.",
     "read_file": "Read file contents from allowed directories.",
     "write_file": "Write content to a file in allowed directories.",
     "open_browser": "Open default web browser to a URL, web service like Gmail/YouTube/GitHub, or Google search query.",

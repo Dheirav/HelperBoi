@@ -143,17 +143,6 @@ def find_existing_matching_skill(action_name, user_input):
         if s_desc and (clean_action in s_desc.lower() or any(w in s_desc.lower() for w in clean_action.split('_') if len(w) > 3)):
             return s_name, user_input
 
-    # 2. Parameter mapping to built-in tools
-    text = str(user_input).lower()
-    if any(w in text for w in ["open app", "launch app", "start app", "run app"]):
-        return "open_app", user_input
-    if any(w in text for w in ["search web", "google search", "open website", "browse"]):
-        return "open_browser", user_input
-    if any(w in text for w in ["calculate", "math", "evaluate"]):
-        return "python_repl", user_input
-    if any(w in text for w in ["read file", "view file", "show content"]):
-        return "read_file", user_input
-
     return None, None
 
 
@@ -172,8 +161,8 @@ def propose_and_build_skill(action_name, user_input, model_id=None):
     existing_skill, param = find_existing_matching_skill(action_name, user_input)
     if existing_skill:
         logger.info(f"Reusing existing skill '{existing_skill}' instead of creating duplicate skill.")
-        from modules.agent_loop import execute_tool_action
-        return execute_tool_action(existing_skill, param)
+        from modules.skill_engine import execute_skill
+        return execute_skill(existing_skill, input_text=param)
 
     clean_name = sanitize_skill_name(action_name)
     print(f"\n⚠️  [Capability Gap]: HelperBoi lacks a tool for '{action_name}'.")
