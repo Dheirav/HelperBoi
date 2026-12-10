@@ -20,11 +20,12 @@ not re-checked line by line, so treat its "Full" marks as claims, not results.
   (see NEXT.md), so CI is not evidence either way.
 - **PyTorch is optional.** `vector_search` uses sentence-transformers when installed
   and TF-IDF otherwise, so a plain install stays small.
-- **Agent loop.** `modules/agent_loop.py` runs a ReAct loop (Thought, Action, Action
-  Input) against a local Ollama model, capped at 5 steps by default. The loop ends
-  only when the parsed Action is "Final Answer" (fixed in `dfb5464`, because the old
-  check ended it on the phrase appearing anywhere, even when the reply also asked for
-  a tool). A reply with no Action line still counts as a final answer.
+- **Agent loop.** `modules/agent_loop.py` asks a local Ollama model through its
+  native tool calling (`/api/chat`, default `qwen2.5:7b` when installed, the model
+  the evaluation measures) and runs what it calls through the broker. It stops at 10
+  steps or 120 seconds, and a reply with text and no tool call is the final answer.
+  It sends the same first message and tool list as the evaluation. A model that does
+  not list tool support is refused with the reason.
 - **Retrieval.** `vector_search` is wired into the CLI, and `rag_context` prepends
   retrieved notes and assistant memory to prompts on the CLI fallback path and for
   text-writing requests in `skill_builder`. The agent loop does not use it.

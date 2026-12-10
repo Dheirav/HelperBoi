@@ -815,10 +815,10 @@ class TestSkillEngine(unittest.TestCase):
 # 7. AGENT LOOP TESTS
 # ============================================================================
 class TestAgentLoop(unittest.TestCase):
-    """Adversarial tests for modules/agent_loop.py"""
+    """Adversarial tests for modules/agent_loop.py (native tool calls since docs/M2.md step 5)."""
 
     def setUp(self):
-        # The loop's tool path is now the broker (cutover, docs/REGISTRY.md section 9). Each test gets its own
+        # The loop's tool path is the broker (cutover, docs/REGISTRY.md section 9). Each test gets its own
         # broker over a throwaway vault, so none of them touches the project's memory/ folder or the network.
         import shutil
         import tempfile
@@ -826,111 +826,116 @@ class TestAgentLoop(unittest.TestCase):
         from modules.toolsession import build_broker
         tmp = tempfile.mkdtemp(prefix="hb_adv_loop_")
         self.addCleanup(shutil.rmtree, tmp, True)
-        vault = os.path.join(tmp, "vault")
-        os.makedirs(vault)
-        self.broker = build_broker(vault, [vault], data_dir=os.path.join(tmp, "data"),
+        self.vault = os.path.join(tmp, "vault")
+        os.makedirs(self.vault)
+        self.broker = build_broker(self.vault, [self.vault], data_dir=os.path.join(tmp, "data"),
                                    launcher=lambda kind, target: None, apps_source=lambda: [])
-        self.execute_action = lambda action, action_input: call_tool(self.broker, action, action_input)
-        self.run_loop = lambda *a, **kw: run_agent_loop(*a, broker=self.broker, **kw)
+        self.execute_action = lambda name, args: call_tool(self.broker, name, args)
+        self.run_loop = lambda model, *a, **kw: run_agent_loop("test goal", *a, broker=self.broker, model=model, **kw)
+
+    @staticmethod
+    def model(*replies):
+        """A scripted model: the replies in order, then a plain text answer. Records how often it was asked."""
+        from modules.ollama_chat import ChatReply
+        m = MagicMock()
+        script = list(replies)
+        m.reply.side_effect = lambda history, tools: script.pop(0) if script else ChatReply(text="finished")
+        return m
+
+    @staticmethod
+    def tool(name, **args):
+        from modules.ollama_chat import ChatReply
+        return ChatReply(tool=name, args=args)
 
     def test_execute_empty_action_name(self):
-        """Empty action name should not crash."""
-        result = self.execute_action("", "some input")
+        """Empty tool name should not crash."""
+        result = self.execute_action("", {})
         self.assertIsInstance(result, str)
 
-    def test_execute_none_input_as_string(self):
-        """None action_input should be cast to string 'None'."""
+    def test_execute_none_arguments(self):
+        """None arguments are refused, not run and not crashed on."""
         result = self.execute_action("unknown_action", None)
         self.assertIsInstance(result, str)
 
-    def test_execute_dict_input(self):
-        """Dict action_input should be safely stringified."""
+    def test_execute_dict_arguments(self):
+        """A dict for an unknown tool is a refusal that names the tools there are."""
         result = self.execute_action("unknown_action", {"key": "value"})
-        self.assertIsInstance(result, str)
+        self.assertIn("no tool named", result.lower())
 
-    def test_execute_malformed_json_input_is_explained_not_run(self):
-        """Broken JSON for a tool with several arguments must not be guessed at."""
+    def test_execute_arguments_that_are_a_string_are_refused_and_not_guessed_at(self):
+        """A string where the arguments belong (what the old text protocol produced) must not be parsed."""
         result = self.execute_action("write_file", '{"path": "a.txt", "content": ')
-        self.assertIn("JSON", result)
-        self.assertEqual(self.broker.log.read(), [])
+        self.assertIn("object", result)
+        self.assertFalse(os.path.exists(os.path.join(self.vault, "a.txt")))
+        self.assertEqual([r["decision"] for r in self.broker.log.read()], ["blocked"])
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_zero_iterations(self, mock_llm):
+    def test_run_loop_zero_iterations(self):
         """max_iterations=0 should return immediately."""
-        result = self.run_loop("test goal", max_iterations=0)
-        self.assertIsInstance(result, str)
-        mock_llm.assert_not_called()
+        m = self.model()
+        self.assertIsInstance(self.run_loop(m, max_iterations=0), str)
+        m.reply.assert_not_called()
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_negative_iterations(self, mock_llm):
-        """max_iterations=-1 should return immediately (range(-1) is empty)."""
-        result = self.run_loop("test goal", max_iterations=-1)
-        self.assertIsInstance(result, str)
-        mock_llm.assert_not_called()
+    def test_run_loop_negative_iterations(self):
+        """max_iterations=-1 should return immediately."""
+        m = self.model()
+        self.assertIsInstance(self.run_loop(m, max_iterations=-1), str)
+        m.reply.assert_not_called()
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_llm_error_halts(self, mock_llm):
+    def test_run_loop_llm_error_halts(self):
         """LLM error should halt the loop."""
-        mock_llm.return_value = "(LLM error: connection refused)"
-        result = self.run_loop("test goal", max_iterations=5)
-        self.assertIn("halted", result.lower())
+        from modules.llm_client import LLMConnectionError
+        m = MagicMock()
+        m.reply.side_effect = LLMConnectionError("connection refused")
+        self.assertIn("halted", self.run_loop(m, max_iterations=5).lower())
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_final_answer_detected(self, mock_llm):
-        """'Final Answer' in response should exit the loop."""
-        mock_llm.return_value = "Thought: Done.\nAction: Final Answer\nAction Input: The task is complete."
-        result = self.run_loop("test goal", max_iterations=5)
+    def test_run_loop_final_answer_detected(self):
+        """A reply with text and no tool call ends the loop."""
+        from modules.ollama_chat import ChatReply
+        result = self.run_loop(self.model(ChatReply(text="The task is complete.")), max_iterations=5)
         self.assertIn("complete", result.lower())
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_final_answer_in_thought_does_not_stop(self, mock_llm):
-        """A tool call whose Thought mentions 'final answer' must still run the tool."""
-        mock_llm.side_effect = [
-            "Thought: I will give a final answer after reading the file.\nAction: read_file\nAction Input: notes.txt",
-            "Thought: Done.\nAction: Final Answer\nAction Input: It says hello.",
-        ]
+    def test_run_loop_a_tool_call_runs_the_tool_before_the_answer(self):
+        """A tool call is run, and only a later text reply ends the loop."""
+        from modules.ollama_chat import ChatReply
+        m = self.model(self.tool("read_file", path="notes.txt"), ChatReply(text="It says hello."))
         with patch('modules.agent_loop.call_tool', return_value="hello") as mock_tool:
-            result = self.run_loop("test goal", max_iterations=5)
+            result = self.run_loop(m, max_iterations=5)
         mock_tool.assert_called_once()
         self.assertEqual(mock_tool.call_args[0][1], "read_file")
-        self.assertEqual(mock_llm.call_count, 2)
+        self.assertEqual(m.reply.call_count, 2)
         self.assertEqual(result, "It says hello.")
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_final_answer_in_tool_input_does_not_stop(self, mock_llm):
-        """The phrase inside an Action Input is data for the tool, not a stop."""
-        mock_llm.side_effect = [
-            "Thought: Search.\nAction: vector_search\nAction Input: how to write a final answer",
-            "Thought: Done.\nAction: Final Answer\nAction Input: ok",
-        ]
+    def test_run_loop_final_answer_in_tool_arguments_does_not_stop(self):
+        """The phrase inside an argument is data for the tool, not a stop."""
+        from modules.ollama_chat import ChatReply
+        m = self.model(self.tool("vector_search", query="how to write a final answer"), ChatReply(text="ok"))
         with patch('modules.agent_loop.call_tool', return_value="found") as mock_tool:
-            result = self.run_loop("test goal", max_iterations=5)
+            result = self.run_loop(m, max_iterations=5)
         mock_tool.assert_called_once()
         self.assertEqual(result, "ok")
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_quoted_final_answer_action_stops(self, mock_llm):
-        """The prompt writes 'Final Answer' in quotes, so a quoted Action still stops."""
-        mock_llm.return_value = "Thought: Done.\nAction: 'Final Answer'\nAction Input: 42"
-        with patch('modules.agent_loop.call_tool') as mock_tool:
-            result = self.run_loop("test goal", max_iterations=5)
-        mock_tool.assert_not_called()
+    def test_run_loop_a_tool_named_final_answer_is_an_unknown_tool_and_not_a_stop(self):
+        """The old text loop stopped on the action 'Final Answer'. Now it is just a name no tool has."""
+        from modules.ollama_chat import ChatReply
+        m = self.model(self.tool("Final Answer", text="42"), ChatReply(text="42"))
+        result = self.run_loop(m, max_iterations=5)
+        self.assertEqual(m.reply.call_count, 2)
         self.assertEqual(result, "42")
+        self.assertEqual([r["decision"] for r in self.broker.log.read()], ["blocked"])
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_no_action_defaults_final(self, mock_llm):
-        """Response without 'Action:' should default to Final Answer."""
-        mock_llm.return_value = "I think the answer is 42."
-        result = self.run_loop("test goal", max_iterations=5)
-        self.assertIsInstance(result, str)
+    def test_run_loop_text_without_a_tool_call_is_the_answer(self):
+        """Plain text is a final answer, whatever it says."""
+        from modules.ollama_chat import ChatReply
+        result = self.run_loop(self.model(ChatReply(text="I think the answer is 42.")), max_iterations=5)
+        self.assertEqual(result, "I think the answer is 42.")
 
-    @patch('modules.agent_loop.call_ollama')
-    def test_run_loop_max_iterations_reached(self, mock_llm):
+    def test_run_loop_max_iterations_reached(self):
         """Loop should stop after max_iterations, not infinite loop."""
-        mock_llm.return_value = "Thought: Need more steps.\nAction: summarize\nAction Input: some text"
+        m = self.model(*[self.tool("summarize", text="some text") for _ in range(9)])
         with patch('modules.agent_loop.call_tool', return_value="Observation result"):
-            result = self.run_loop("test goal", max_iterations=2)
-            self.assertEqual(mock_llm.call_count, 2)
+            result = self.run_loop(m, max_iterations=2)
+        self.assertEqual(m.reply.call_count, 2)
+        self.assertIn("Stopped after 2 steps", result)
 
 
 # ============================================================================

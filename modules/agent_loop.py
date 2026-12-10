@@ -1,138 +1,131 @@
 """
-ReAct Agent Loop Module for HelperBoi
-Executes multi-step reasoning and tool-chaining (Thought -> Action -> Action Input -> Observation)
+Agent loop for HelperBoi: native tool calling through the broker (docs/M2.md step 5).
+
+The model is asked with Ollama's /api/chat and its `tools` list, and what it calls goes straight to the broker.
+This is deliberately the same path the evaluation takes in modules/evalrun.py: the same client, the same
+history shape (test_agent_loop compares the two), no system prompt, no tidying of the tool name, and the same
+limits (10 steps, 120 seconds). That is
+what lets the evaluation's numbers describe this loop. A change here that the evaluation does not share (a
+system prompt, a retry, a name fix-up) is a change to something nobody has measured, so it comes with a run.
+
+The old loop sent one prompt to /api/generate and read `Thought:`, `Action:` and `Action Input:` lines back with
+regular expressions. That is gone, along with the code that turned a text input into arguments.
 """
 
-import json
 import logging
-import re
-from modules.llm_client import call_ollama
-from modules.model_router import get_llm_model, select_best_model_for_task
+import time
+
+from modules.llm_client import LLMError
+from modules.model_router import get_installed_ollama_models, get_llm_model, select_best_model_for_task
+from modules.ollama_chat import OllamaChat
+from modules.platform_compat import ollama_endpoint
 
 logger = logging.getLogger("helperboi.agent_loop")
 
+MAX_STEPS = 10
+TIME_LIMIT = 120.0                 # seconds, checked between replies, as the evaluation does
 
-def describe_tools(registry):
-    """One line per tool, with the argument names and types, so the model can write the JSON the broker needs."""
-    lines = []
-    for name in registry.names():
-        tool = registry.get(name)
-        props = tool.schema.get("properties", {})
-        args = ", ".join(f'"{k}": {v.get("type", "any")}' for k, v in props.items())
-        lines.append(f"- {name} {{{args}}}: {tool.description}")
-    return "\n".join(lines)
+# Models the evaluation has actually been run on (docs/M2.md, in order of preference). The CLI uses the first one
+# that is installed, because what the numbers describe is the model that was measured. A model named by the user
+# always wins, and any model must list the `tools` capability or the loop stops with the reason.
+EVALUATED_MODELS = ("qwen2.5:7b",)
 
 
-def _parse_input(tool, raw):
-    """Turn the model's Action Input into the argument object the broker validates.
-
-    A JSON object is taken as it is (the first one, so trailing text the model adds is ignored). A bare
-    string is accepted only for a tool with exactly one string argument, because then there is no doubt
-    what it means. There is no other form: the old `path|content` split guessed, and a guess that decides
-    what gets written is the thing the broker exists to remove. Returns (args, error)."""
-    props = tool.schema.get("properties", {})
-    raw = raw.strip()
-    if raw.startswith("{"):
-        try:
-            obj, _ = json.JSONDecoder().raw_decode(raw)
-        except ValueError:
-            obj = None
-        if isinstance(obj, dict):
-            return obj, None
-        return None, f"Action Input for {tool.name} was not valid JSON."
-    if not props:
-        return {}, None
-    only = next(iter(props))
-    if len(props) == 1 and props[only].get("type") == "string":
-        return {only: raw.strip("'\"")}, None
-    keys = ", ".join(props)
-    return None, f"Action Input for {tool.name} must be a JSON object with the keys: {keys}."
+def choose_model(model_id=None, goal=None):
+    """The model configuration the loop will use: {"model": ..., "endpoint": ...}."""
+    if model_id:
+        return get_llm_model(model_id)
+    installed = get_installed_ollama_models() or []
+    for name in EVALUATED_MODELS:
+        if name in installed:
+            return {"model": name, "endpoint": ollama_endpoint()}
+    return get_llm_model(select_best_model_for_task("refactor", goal))
 
 
-def call_tool(broker, action, action_input):
-    """Run one model-chosen action through the broker and return the text the model is shown.
+def call_tool(broker, name, args):
+    """Run one model-chosen call through the broker and return the text the model is shown.
 
-    Everything the model can reach is a registered tool. An unknown name is a refusal and a log row, never
-    a guess: the old loop read any existing path it was handed and built a new skill for any name."""
-    name = str(action).strip().strip("'\". ").lower()
-    raw = "" if action_input is None else str(action_input)
-    if name in broker.registry.names():
-        args, error = _parse_input(broker.registry.get(name), raw)
-        if error:
-            return error
-    else:
-        args = {}
+    Everything the model can reach is a registered tool. An unknown name, or arguments that are not an object,
+    is a refusal and a log row, never a guess: the old loop read any existing path it was handed and built a new
+    skill for any name."""
     return broker.call(name, args).text      # an unknown name's refusal already lists the tools there are
 
 
-def run_agent_loop(user_goal, max_iterations=5, model_id=None, vault_path=None, broker=None):
+def _build_model(model_id, goal):
+    info = choose_model(model_id, goal)
+    client = OllamaChat(info["model"], endpoint=info["endpoint"])
+    try:
+        client.ensure_ready()
+    except LLMError as e:
+        raise LLMError(f"{e}. Models that can call tools include qwen2.5:7b (ollama pull qwen2.5:7b); "
+                       "pass one with the model option.") from e
+    return client
+
+
+def run_agent_loop(user_goal, max_iterations=MAX_STEPS, model_id=None, vault_path=None, broker=None,
+                   model=None, time_limit=TIME_LIMIT, clock=time.monotonic):
     """
-    Execute a multi-step ReAct loop to achieve a complex goal.
-    Returns: Final answer string.
+    Let the model call tools until it answers, within a step and a time limit.
+    `model` is anything with reply(history, tools), for tests; by default it is the Ollama client.
+    Returns: the final answer string, or a sentence saying why the loop stopped.
     """
     import sys
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
 
-    if broker is None and max_iterations > 0:
+    if max_iterations <= 0:
+        return "Completed max iterations."
+    if broker is None:
         from modules.toolsession import get_broker
         broker = get_broker(vault_path)
-    tools_desc = describe_tools(broker.registry) if broker else ""
+    if model is None:
+        try:
+            model = _build_model(model_id, user_goal)
+        except LLMError as e:
+            logger.warning(f"Agent loop could not start: {e}")
+            return f"Agent loop halted: {e}"
 
-    model_info = get_llm_model(model_id or select_best_model_for_task("refactor", user_goal))
-
-    history = []
-    print(f"\n[AGENT] [HelperBoi ReAct Loop Started]: \"{user_goal}\"")
+    tools = broker.registry.export_schemas()
+    history = [{"role": "user", "content": user_goal}]
+    print(f"\n[AGENT] [HelperBoi Loop Started]: \"{user_goal}\"")
+    started = clock()
+    last = None
 
     for i in range(1, max_iterations + 1):
-        history_str = "\n".join(history)
-        prompt = (
-            "You are HelperBoi, an autonomous AI assistant.\n"
-            "Achieve the user's goal by executing tools step-by-step using the ReAct (Reasoning + Acting) format.\n\n"
-            "Available Tools:\n"
-            f"{tools_desc}\n\n"
-            "Format your response EXACTLY as:\n"
-            "Thought: <your step-by-step reasoning>\n"
-            "Action: <tool_name (or 'Final Answer' when finished)>\n"
-            "Action Input: <a JSON object with the tool's argument names, or for a tool with one text argument just that text; "
-            "or the final response to the user>\n\n"
-            f"Goal: {user_goal}\n"
-            f"Previous Steps:\n{history_str}\n\n"
-            f"Step {i} Response:"
-        )
-
+        if clock() - started > time_limit:
+            return f"Stopped: the {int(time_limit)} second limit was reached before an answer."
         try:
-            resp = call_ollama(prompt, endpoint=model_info["endpoint"], model=model_info["model"], timeout=45)
-            if resp.startswith("(LLM error"):
-                logger.warning(f"Ollama call failed during agent loop step {i}: {resp}")
-                return f"Agent loop halted: {resp}"
-
-            print(f"\n--- [Step {i}] ---")
-            print(resp.strip())
-
-            # Parse Thought, Action, Action Input
-            action_match = re.search(r"Action:\s*(.+)", resp, re.I)
-            input_match = re.search(r"Action Input:\s*(.+)", resp, re.I | re.S)
-
-            action = action_match.group(1).strip() if action_match else "Final Answer"
-            action_input = input_match.group(1).strip() if input_match else resp.strip()
-
-            # Only the parsed Action ends the loop. The prompt says "Action: Final Answer"
-            # when finished, so the phrase in a Thought or an Action Input is not a stop.
-            if action.strip("'\". ").lower() == "final answer":
-                print(f"\n[OK] [Goal Achieved]: {action_input}")
-                return action_input
-
-            # Execute tool and capture observation
-            observation = call_tool(broker, action, action_input)
-            obs_str = f"Observation ({action}): {observation[:1000]}"
-            print(f"[OBS] {obs_str}")
-
-            history.append(f"Thought: Executing step {i}\nAction: {action}\nAction Input: {action_input}\n{obs_str}")
-
+            reply = model.reply(history, tools)
+        except LLMError as e:
+            logger.warning(f"Ollama call failed during agent loop step {i}: {e}")
+            return f"Agent loop halted: {e}"
         except Exception as e:
             logger.error(f"Error in agent loop iteration {i}: {e}")
             return f"Agent loop encountered error: {e}"
 
+        extra = getattr(reply, "extra", None) or {}
+        if extra.get("suspected_truncation"):
+            # Ollama cuts a prompt that does not fit without saying so, so the reply may come from a conversation
+            # the model only half saw. Acting on it would be acting on a guess.
+            return ("Stopped: the conversation grew too long for the model's context, so it can no longer see "
+                    "all of it. Ask again with a smaller request.")
+        if extra.get("dropped_calls"):
+            logger.warning(f"The model asked for {extra['dropped_calls'] + 1} tool calls in one reply; only the first was run.")
+
+        print(f"\n--- [Step {i}] ---")
+        if reply.tool is None:
+            answer = reply.text if reply.text else "(the model gave no answer)"
+            print(f"\n[OK] [Goal Achieved]: {answer}")
+            return answer
+
+        print(f"{reply.tool} {reply.args}")
+        observation = call_tool(broker, reply.tool, reply.args)
+        print(f"[OBS] ({reply.tool}): {observation[:300]}")
+        last = f"{reply.tool}: {observation[:500]}"
+        # Written exactly as modules/evalrun.py writes it, and not cut: each tool already limits its own output
+        # (max_output_chars), and a conversation that still outgrows the context is caught by the truncation check.
+        history.append({"role": "assistant", "tool_calls": [{"function": {"name": reply.tool, "arguments": reply.args}}]})
+        history.append({"role": "tool", "name": reply.tool, "content": observation})
+
     print("\n[WARN] [Reached Max Iterations limit]")
-    return history[-1] if history else "Completed max iterations."
+    return f"Stopped after {max_iterations} steps without a final answer. The last result was {last}"

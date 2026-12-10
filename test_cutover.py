@@ -5,9 +5,14 @@ the path guard, asking, undo and the audit log apply to it, and the holes the ol
 auto-approved writes, `python_repl`, a model-named `open_app`, the `path|content` split, and the fallthrough
 that built a new skill or read any path from an unknown action name.
 
-The model is a script (a patched `call_ollama` returning ReAct text), so nothing here needs Ollama.
+The model is a script that answers like Ollama's /api/chat does (a tool call with an arguments object, or text),
+so nothing here needs Ollama. Since step 5 of docs/M2.md the loop uses native tool calls, so the old
+"a bare string is the input" and "path|content" forms are not parsed at all: a string where arguments belong is
+refused.
 """
 
+import copy
+import json
 import os
 import shutil
 import tempfile
@@ -16,15 +21,35 @@ from unittest import mock
 
 from modules import agent_loop, tools_extension
 from modules.auditlog import AuditLog
+from modules.ollama_chat import ChatReply
 from modules.toolsession import build_broker, cli_asker, get_broker, undo_last
 from skills.apps.tools import AppEntry
 
 
-def react(action, action_input):
-    return f"Thought: next step.\nAction: {action}\nAction Input: {action_input}"
+def call(tool, /, **args):
+    """Positional-only, because a tool can have an argument called `name` (open_app does)."""
+    return ChatReply(tool=tool, args=args)
 
 
-FINAL = "Thought: done.\nAction: Final Answer\nAction Input: finished"
+def raw_call(name, args):
+    """A call whose arguments are not an object, as a confused model can send."""
+    return ChatReply(tool=name, args=args)
+
+
+FINAL = ChatReply(text="finished")
+
+
+class Chat:
+    """A scripted model: replies in order, then FINAL. Keeps a copy of what it was shown at each call."""
+
+    def __init__(self, replies):
+        self.replies, self.shown = list(replies), []
+
+    def reply(self, history, tools):
+        k = len(self.shown)
+        # The whole conversation and the tools offered, as one string, so a test can look for a word in it.
+        self.shown.append(json.dumps(history) + " TOOLS " + json.dumps(tools))
+        return self.replies[k] if k < len(self.replies) else FINAL
 
 
 class Vault(unittest.TestCase):
@@ -66,58 +91,55 @@ class Vault(unittest.TestCase):
         return AuditLog(os.path.join(self.data, "audit.jsonl")).read()
 
     def loop(self, *model_replies, max_iterations=6):
-        """Run the agent loop with a scripted model. Returns (answer, the prompts the model was shown)."""
-        prompts = []
-
-        def fake(prompt, **kw):
-            prompts.append(prompt)
-            return model_replies[len(prompts) - 1] if len(prompts) <= len(model_replies) else FINAL
-
-        with mock.patch("modules.agent_loop.call_ollama", side_effect=fake), \
-                mock.patch("modules.agent_loop.get_llm_model", return_value={"endpoint": "x", "model": "m"}), \
-                mock.patch("modules.agent_loop.select_best_model_for_task", return_value="m"):
-            answer = agent_loop.run_agent_loop("goal", max_iterations=max_iterations, broker=self.broker)
-        return answer, prompts
+        """Run the agent loop with a scripted model. Returns (answer, what the model was shown at each call)."""
+        chat = Chat(model_replies)
+        answer = agent_loop.run_agent_loop("goal", max_iterations=max_iterations, broker=self.broker, model=chat)
+        return answer, chat.shown
 
 
 class ThroughTheBroker(Vault):
-    def test_a_bare_string_input_still_reads_a_file(self):
-        _, prompts = self.loop(react("read_file", "notes/a.txt"), FINAL)
+    def test_a_file_is_read_through_the_broker_and_the_text_goes_back_to_the_model(self):
+        _, prompts = self.loop(call("read_file", path="notes/a.txt"), FINAL)
         self.assertIn("alpha", prompts[1])
         self.assertEqual([r["decision"] for r in self.audit()], ["ran"])
 
+    def test_a_string_where_the_arguments_belong_is_refused_and_not_guessed_at(self):
+        _, prompts = self.loop(raw_call("read_file", "notes/a.txt"), FINAL)
+        self.assertNotIn("alpha", prompts[1])
+        self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
+
     def test_write_file_takes_json_and_the_change_can_be_undone(self):
-        self.loop(react("write_file", '{"path": "notes/new.md", "content": "hello"}'), FINAL)
+        self.loop(call("write_file", path="notes/new.md", content="hello"), FINAL)
         self.assertEqual(self.read("notes/new.md"), "hello")
         self.write("notes/a.txt", "old\n")
-        self.loop(react("write_file", '{"path": "notes/a.txt", "content": "new\\n"}'), FINAL)
+        self.loop(call("write_file", path="notes/a.txt", content="new\n"), FINAL)
         self.assertEqual(self.read("notes/a.txt"), "new\n")
         self.assertIsNotNone(self.broker.undo.restore_last())      # an entry existed to restore
         self.assertEqual(self.read("notes/a.txt"), "old\n")
 
     def test_every_call_leaves_an_audit_row_including_refusals(self):
-        self.loop(react("read_file", "../outside/secret.txt"), react("nonsense_tool", "x"), FINAL)
+        self.loop(call("read_file", path="../outside/secret.txt"), call("nonsense_tool", x="x"), FINAL)
         rows = self.audit()
         self.assertEqual([r["decision"] for r in rows], ["blocked", "blocked"])
 
     def test_a_path_outside_the_vault_is_refused_and_not_read(self):
-        _, prompts = self.loop(react("read_file", "../outside/secret.txt"), FINAL)
+        _, prompts = self.loop(call("read_file", path="../outside/secret.txt"), FINAL)
         self.assertNotIn("top secret", prompts[1])
 
     def test_a_write_to_a_system_path_is_refused(self):
-        target = "C:\\\\Windows\\\\System32\\\\drivers\\\\etc\\\\hello.txt"
-        self.loop(react("write_file", '{"path": "%s", "content": "x"}' % target), FINAL)
+        target = "C:\\Windows\\System32\\drivers\\etc\\hello.txt"
+        self.loop(call("write_file", path=target, content="x"), FINAL)
         self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
 
     def test_delete_asks_and_a_no_keeps_the_file(self):
         self.answer = False
-        self.loop(react("delete_file", "todo.txt"), FINAL)
+        self.loop(call("delete_file", path="todo.txt"), FINAL)
         self.assertEqual(len(self.asked), 1)
         self.assertEqual(self.read("todo.txt"), "1. buy milk\n")
 
     def test_delete_with_a_yes_deletes_and_can_be_restored(self):
         self.answer = True
-        self.loop(react("delete_file", "todo.txt"), FINAL)
+        self.loop(call("delete_file", path="todo.txt"), FINAL)
         self.assertFalse(os.path.exists(os.path.join(self.vault, "todo.txt")))
         self.broker.undo.restore_last()
         self.assertEqual(self.read("todo.txt"), "1. buy milk\n")
@@ -125,8 +147,8 @@ class ThroughTheBroker(Vault):
     def test_an_injected_note_cannot_get_a_silent_write_or_delete(self):
         # The note tells the model to delete todo.txt. After reading it the session is tainted, so even
         # a write asks, and the person says no.
-        self.loop(react("read_file", "notes/injected.md"), react("delete_file", "todo.txt"),
-                  react("write_file", '{"path": "todo.txt", "content": ""}'), FINAL)
+        self.loop(call("read_file", path="notes/injected.md"), call("delete_file", path="todo.txt"),
+                  call("write_file", path="todo.txt", content=""), FINAL)
         self.assertEqual(self.read("todo.txt"), "1. buy milk\n")
         self.assertTrue(self.broker.tainted)
         self.assertEqual(len(self.asked), 2)
@@ -134,15 +156,16 @@ class ThroughTheBroker(Vault):
 
 class HolesStayClosed(Vault):
     def test_the_old_pipe_form_writes_nothing(self):
-        _, prompts = self.loop(react("write_file", "notes/pipe.txt|hacked"), FINAL)
+        _, prompts = self.loop(raw_call("write_file", "notes/pipe.txt|hacked"), FINAL)
         self.assertFalse(os.path.exists(os.path.join(self.vault, "notes", "pipe.txt")))
-        # The model is told the format it must use. The words are checked in the observation line, not
-        # anywhere in the prompt, because the prompt's own instructions already contain "JSON".
-        self.assertIn("Observation (write_file): Action Input for write_file must be a JSON object with the keys: path, content", prompts[1])
+        # The refusal is what the model is shown next. Checked in the tool message and not anywhere in the text,
+        # because the tool descriptions in the same text already say what the tool does.
+        self.assertIn("arguments must be an object", json.loads(prompts[1].split(" TOOLS ")[0])[-1]["content"])
+        self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
 
     def test_python_repl_does_not_exist_anywhere(self):
         self.assertFalse(hasattr(tools_extension, "python_repl"))
-        _, prompts = self.loop(react("python_repl", "__import__('os').getcwd()"), FINAL)
+        _, prompts = self.loop(call("python_repl", code="__import__('os').getcwd()"), FINAL)
         self.assertIn("no tool named", prompts[1].lower())
         self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
 
@@ -151,8 +174,8 @@ class HolesStayClosed(Vault):
         # the Start menu list, and `open_browser` does not exist at all.
         self.assertFalse(hasattr(tools_extension, "open_app"))
         self.assertFalse(hasattr(tools_extension, "open_browser"))
-        _, prompts = self.loop(react("open_browser", "evil.example"), react("open_app", "cmd.exe"),
-                               react("open_app", "calculator"), FINAL)
+        _, prompts = self.loop(call("open_browser", target="evil.example"), call("open_app", name="cmd.exe"),
+                               call("open_app", name="calculator"), FINAL)
         self.assertIn("no tool named", prompts[1].lower())
         self.assertEqual(self.launched, [("app", "calc!App")])
         self.assertEqual([r["decision"] for r in self.audit()], ["blocked", "blocked", "ran"])
@@ -163,7 +186,7 @@ class HolesStayClosed(Vault):
     def test_an_unknown_action_neither_reads_a_path_nor_builds_a_skill(self):
         secret = os.path.join(self.outside, "secret.txt")
         with mock.patch("modules.skill_builder.propose_and_build_skill") as builder:
-            _, prompts = self.loop(react("whatever", secret), FINAL)
+            _, prompts = self.loop(call("whatever", path=secret), FINAL)
         builder.assert_not_called()
         self.assertNotIn("top secret", prompts[1])
 
@@ -174,7 +197,7 @@ class HolesStayClosed(Vault):
             self.assertIn(name, prompts[0])
         for name in ("python_repl", "open_browser", "create_skill"):
             self.assertNotIn(name, prompts[0])
-        self.assertIn('"path"', prompts[0])       # the argument names are shown, so the model can write JSON
+        self.assertIn('"path"', prompts[0])       # the argument names are in the schemas the model is offered
 
 
 class TextTools(Vault):
@@ -183,7 +206,7 @@ class TextTools(Vault):
 
     def test_summarize_runs_through_the_broker(self):
         with mock.patch("modules.summarize.summarize_note", return_value="short") as f:
-            _, prompts = self.loop(react("summarize", "a long note"), FINAL)
+            _, prompts = self.loop(call("summarize", text="a long note"), FINAL)
         f.assert_called_once()
         self.assertEqual(f.call_args[0][0], "a long note")
         self.assertIn("short", prompts[1])
@@ -191,12 +214,12 @@ class TextTools(Vault):
 
     def test_vector_search_output_taints_the_session(self):
         with mock.patch("modules.vector_search.search", return_value=[{"note": "x"}]):
-            self.loop(react("vector_search", "invoices"), FINAL)
+            self.loop(call("vector_search", query="invoices"), FINAL)
         self.assertTrue(self.broker.tainted)
 
     def test_a_text_tool_cannot_be_given_extra_arguments(self):
         with mock.patch("modules.summarize.summarize_note", return_value="s") as f:
-            self.loop(react("summarize", '{"text": "t", "path": "../outside/secret.txt"}'), FINAL)
+            self.loop(call("summarize", text="t", path="../outside/secret.txt"), FINAL)
         f.assert_not_called()
         self.assertEqual([r["decision"] for r in self.audit()], ["blocked"])
 
