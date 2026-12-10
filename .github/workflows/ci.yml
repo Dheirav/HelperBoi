@@ -30,5 +30,9 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Platform layer tests
         run: python -m unittest test_platform_compat -v
+      - name: Path guard tests (Windows path cases)
+        run: python -m unittest test_windows_paths -v
+      - name: Tool registry, broker, undo, audit log and the files skill
+        run: python -m unittest test_registry test_broker test_files_skill -v
       - name: Adversarial suite
         run: python -m unittest test_adversarial -v
