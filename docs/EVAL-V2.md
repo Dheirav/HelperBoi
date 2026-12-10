@@ -2,7 +2,7 @@
 
 Status: written 10 Dec 2026, after the first full run of version 1 (`docs/RESULTS-V1.md`) and before any run of version 2. Version 1 (`docs/EVAL.md`, `eval/tasks.json`) is frozen at `2262457` and was not edited, and its result stands as the baseline. This file says only what differs. Everything it does not mention is version 1: the 28 tasks, the fixture, the conditions, the run protocol, the thresholds, the rules for reading results and the rule that a task passes with 2 of 3 runs.
 
-Frozen at: not yet. Version 2 is frozen when the commit that adds it is recorded here, in the same way as version 1. Until then it can still change.
+Frozen at: commit e44e0fc, 2026-12-10. The content of this file and of eval/tasks.v2.json is the one in that commit. The commit that records the freeze changes only this line, and the `frozen` flag inside eval/tasks.v2.json still says false because it was not part of that commit: this line is the freeze. Check with: `git diff e44e0fc HEAD -- docs/EVAL-V2.md eval/tasks.v2.json` (one line, this one). After this line is written nothing in these two files is edited, and a change means a version 3.
 
 ## What changed, and why
 
