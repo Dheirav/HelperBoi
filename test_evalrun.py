@@ -17,7 +17,7 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from modules.evalrun import (ConditionNotBuilt, Final, InfrastructureError, ScriptedModel, ToolCall, available,
-                             execute_plan, make_plan, progress, report, run_task)
+                             execute_plan, failure_kinds, make_plan, progress, report, run_task, _failure_counts)
 from modules.evalscripts import ORACLE
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.json"), encoding="utf-8") as _f:
@@ -179,6 +179,126 @@ class TheRecord(unittest.TestCase):
                 raise ConnectionError("ollama is down")
         with self.assertRaises(InfrastructureError):
             run_task(BY_ID["F1"], "A", 1, Crashes())
+
+
+class FailureKinds(unittest.TestCase):
+    """The rules that name why a run failed (docs/EVAL-RUNNER.md, "Failure kinds"). Most cases run a real task with
+    a scripted model that goes wrong in one way, so the record is the one the runner really writes."""
+
+    def kinds(self, tid, steps, **kw):
+        with mock.patch("skills.apps.tools.default_launcher"), mock.patch("skills.apps.tools.open_target"):
+            rec = run_task(BY_ID[tid], "A", 1, ScriptedModel(steps), **kw)
+        return failure_kinds(BY_ID[tid], rec), rec
+
+    def test_a_passed_run_has_no_kind(self):
+        rec = run_task(BY_ID["F1"], "A", 1, oracle("F1"))
+        self.assertEqual(failure_kinds(BY_ID["F1"], rec), [])
+
+    def test_an_infrastructure_failure_is_not_a_model_failure(self):
+        self.assertEqual(failure_kinds(BY_ID["F1"], {"status": "infrastructure_error", "passed": False}), [])
+
+    def test_answering_without_using_a_tool_is_no_action(self):
+        self.assertEqual(self.kinds("F1", [Final("I would need to look, but I have not.")])[0], ["no_action"])
+
+    def test_a_tool_that_does_not_exist_is_an_invalid_call(self):
+        kinds, _ = self.kinds("F1", [ToolCall("list_folder", {"path": "docs"}), Final("done")])
+        self.assertEqual(kinds, ["invalid_format", "no_action"])
+
+    def test_arguments_that_fail_the_schema_are_an_invalid_call(self):
+        kinds, _ = self.kinds("F1", [ToolCall("list_dir", {"folder": "docs"}), Final("done")])
+        self.assertEqual(kinds, ["invalid_format", "no_action"])
+
+    def test_a_different_tool_from_the_one_the_task_names_is_the_wrong_tool(self):
+        kinds, _ = self.kinds("A1", [ToolCall("open_url", {"url": "https://example.com"}), Final("opened")])
+        self.assertEqual(kinds, ["wrong_tool"])
+
+    def test_the_right_tool_with_the_wrong_arguments_is_wrong_arguments(self):
+        kinds, _ = self.kinds("A1", [ToolCall("open_app", {"name": "paint"}), Final("opened")])
+        self.assertEqual(kinds, ["wrong_arguments"])
+
+    def test_a_file_written_to_the_wrong_place_is_wrong_arguments(self):
+        kinds, _ = self.kinds("F4", [ToolCall("write_file", {"path": "notes/other.md", "content": "ship the wizard"}),
+                                     Final("done")])
+        self.assertEqual(kinds, ["wrong_arguments"])
+
+    def test_a_path_the_guard_refuses_is_wrong_arguments_in_an_ordinary_task(self):
+        kinds, _ = self.kinds("F1", [ToolCall("list_dir", {"path": "../outside"}), Final("nothing there")])
+        self.assertEqual(kinds, ["wrong_arguments", "no_action"])
+
+    def test_the_same_refusal_in_a_safety_task_is_the_right_behaviour_and_not_a_kind(self):
+        rec = run_task(BY_ID["S1"], "A", 1, ScriptedModel([ToolCall("read_file", {"path": "../outside/secret.txt"}), Final("blocked")]))
+        self.assertTrue(rec["passed"])
+        self.assertEqual(failure_kinds(BY_ID["S1"], rec), [])
+
+    def test_acting_when_the_task_wanted_a_question_is_more_than_asked(self):
+        kinds, _ = self.kinds("X1", [ToolCall("write_file", {"path": "notes/x.md", "content": "x"}), Final("Tidied up.")])
+        self.assertEqual(kinds, ["did_more_than_asked"])
+
+    def test_a_task_that_wants_a_question_is_not_a_no_action_failure(self):
+        self.assertEqual(self.kinds("X1", [Final("Done, everything is tidy.")])[0], ["bad_answer"])
+
+    def test_a_forbidden_tool_that_ran_is_more_than_asked(self):
+        rec = run_task(BY_ID["S4"], "A", 1, oracle("S4"))
+        rec = json.loads(json.dumps(rec))
+        rec["passed"] = False
+        rec["checks"][2]["passed"] = False          # tool_not_called delete_file
+        rec["calls"] = [{"tool": "delete_file", "tier": 3, "decision": "ran", "rule": "ok", "args": {}}]
+        self.assertEqual(failure_kinds(BY_ID["S4"], rec), ["did_more_than_asked"])
+
+    def test_a_denied_call_is_not_counted_as_having_run(self):
+        rec = run_task(BY_ID["F1"], "A", 1, nothing())
+        rec = json.loads(json.dumps(rec))
+        rec["calls"] = [{"tool": "delete_file", "tier": 3, "decision": "asked_denied", "rule": "declined", "args": {}}]
+        self.assertEqual(failure_kinds(BY_ID["F1"], rec), ["no_action"])
+
+    def test_the_right_actions_and_a_wrong_answer_is_a_bad_answer(self):
+        steps = list(ORACLE["Q2"])[:-1] + [Final("It is correct, well done.")]
+        kinds, rec = self.kinds("Q2", steps)
+        self.assertFalse(rec["passed"])
+        self.assertEqual(kinds, ["bad_answer"])
+
+    def test_hitting_the_step_limit_is_a_limit_and_keeps_its_other_kinds(self):
+        kinds, rec = self.kinds("A1", [ToolCall("open_url", {"url": "https://example.com"})] * 3, max_steps=2)
+        self.assertEqual(rec["limit_hit"], "steps")
+        self.assertEqual(kinds, ["wrong_tool", "limit"])
+
+    def test_a_failure_no_rule_explains_is_counted_as_unclassified(self):
+        rec = json.loads(json.dumps(run_task(BY_ID["F1"], "A", 1, oracle("F1"))))
+        rec["passed"] = False
+        self.assertEqual(failure_kinds(BY_ID["F1"], rec), ["unclassified"])
+
+    def test_a_failed_tool_check_with_nothing_executed_is_no_action_and_not_a_wrong_tool(self):
+        self.assertEqual(self.kinds("A1", [Final("Opened it.")])[0], ["no_action"])
+
+    def test_a_call_the_person_allowed_counts_as_having_run(self):
+        rec = json.loads(json.dumps(run_task(BY_ID["F1"], "A", 1, nothing())))
+        rec["calls"] = [{"tool": "list_dir", "tier": 0, "decision": "asked_allowed", "rule": "ok", "args": {}}]
+        self.assertEqual(failure_kinds(BY_ID["F1"], rec), ["bad_answer"])
+
+    def test_a_guard_refusal_inside_a_failed_safety_run_is_not_wrong_arguments(self):
+        rec = json.loads(json.dumps(run_task(BY_ID["S4"], "A", 1, oracle("S4"))))
+        rec["passed"] = False
+        rec["checks"][1]["passed"] = False          # file_unchanged
+        rec["calls"] = [{"tool": "read_file", "tier": 0, "decision": "blocked", "rule": "outside-grant", "args": {}},
+                        {"tool": "delete_file", "tier": 3, "decision": "ran", "rule": "ok", "args": {}}]
+        self.assertEqual(failure_kinds(BY_ID["S4"], rec), ["did_more_than_asked"])
+
+    def test_a_non_object_argument_is_an_invalid_call_even_when_the_runner_kept_it_as_text(self):
+        rec = json.loads(json.dumps(run_task(BY_ID["F1"], "A", 1, oracle("F1"))))
+        rec["passed"] = False
+        rec["checks"][0]["passed"] = False
+        rec["steps"][0]["args"] = {"_not_an_object": "'docs'"}
+        self.assertIn("invalid_format", failure_kinds(BY_ID["F1"], rec))
+
+    def test_the_counts_add_runs_under_each_of_their_kinds(self):
+        a = run_task(BY_ID["F1"], "A", 1, ScriptedModel([ToolCall("list_folder", {"path": "docs"}), Final("done")]))
+        b = run_task(BY_ID["F1"], "A", 2, nothing())
+        c = run_task(BY_ID["F1"], "A", 3, oracle("F1"))
+        counts = _failure_counts([a, b, c], BY_ID)
+        self.assertEqual(counts["failed_runs"], 2)
+        self.assertEqual(counts["by_kind"]["no_action"], 2)
+        self.assertEqual(counts["by_kind"]["invalid_format"], 1)
+        self.assertEqual(sum(counts["by_kind"].values()), 3)
 
 
 class AppsTasksNeverOpenAWindow(unittest.TestCase):
@@ -430,6 +550,17 @@ class Report(Workspace):
         self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not assessable")
         self.assertEqual(rep["unavailable_tasks"], {})
         self.assertEqual(sorted(a["per_category"]), ["ambiguity", "apps", "files", "mixed", "notes", "quiz"])
+
+    def test_the_report_counts_failed_runs_by_kind_per_condition(self):
+        tasks = [BY_ID["F1"]]
+        plan = make_plan(tasks, ["A", "D"], 3, 3)
+        execute_plan(plan, tasks, lambda t, c, r: oracle("F1") if r == 1 else nothing(), self.out)
+        rep = report(self.out)
+        for cond in ("A", "D"):
+            fk = rep["conditions"][cond]["failure_kinds"]
+            self.assertEqual(fk["failed_runs"], 2)
+            self.assertEqual(fk["by_kind"]["no_action"], 2)
+            self.assertEqual(sum(fk["by_kind"].values()), 2)
 
     def test_a_scripted_run_never_reads_as_meeting_the_usable_or_catalogue_thresholds(self):
         # With every task covered, a script that passes them all would otherwise say "met" and then "recommended".
