@@ -36,7 +36,7 @@ Not built yet:
 
 - A command that runs a plan with the real client (`evalrun run`, M2 step 4). The client itself exists: temperature 0.2, context length 8192, the warm-up call, token counts and timings from Ollama's own fields, the model digest, and the GPU memory before the model is loaded. A step record now carries an `extra` block from it (dropped calls, suspected truncation, load time). It has not been run against a real server since the probe of 2026-12-10, `docs/M2.md` section 8.
 - Conditions B and C, which need the skill index and the router (M3). Asking for them raises an error. Conditions A and D run. They now differ: A offers every tool of every built skill (files and apps), D offers only the tools of the skills the task lists.
-- The `notes` and `quiz` skills. 20 of the 28 tasks can run (F1 to F8, S1 to S6, X1, A1 to A4, M2), 14 of the 22 non-safety ones. The plan lists the other 8 as unavailable, with the missing skill.
+- Nothing is left unbuilt for coverage: all 28 tasks can run since the `notes` and `quiz` skills were built (2026-12-10, `docs/M2.md` section 9), and the plan has nothing unavailable. The quiz tasks Q1 to Q4 and M1 test tool use only, because the quiz tools write no question with a model.
 
 ## The apps tasks in an evaluation
 

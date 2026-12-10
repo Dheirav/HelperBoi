@@ -170,7 +170,7 @@ class HolesStayClosed(Vault):
     def test_the_prompt_lists_the_broker_tools_and_none_of_the_removed_ones(self):
         _, prompts = self.loop(FINAL)
         for name in ("read_file", "write_file", "delete_file", "summarize", "vector_search",
-                     "open_app", "open_url", "open_path"):
+                     "open_app", "open_url", "open_path", "create_note", "add_tag", "create_question", "grade_answer"):
             self.assertIn(name, prompts[0])
         for name in ("python_repl", "open_browser", "create_skill"):
             self.assertNotIn(name, prompts[0])

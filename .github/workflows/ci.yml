@@ -35,6 +35,6 @@ jobs:
       - name: Tool registry, broker, undo, audit log and the files skill
         run: python -m unittest test_registry test_broker test_files_skill -v
       - name: Evaluation runner, checks, the cutover and the apps skill
-        run: python -m unittest test_evalchecks test_evalrun test_cutover test_apps_skill test_apps_cli test_ollama_chat -v
+        run: python -m unittest test_evalchecks test_evalrun test_cutover test_apps_skill test_apps_cli test_ollama_chat test_notes_skill test_quiz_skill -v
       - name: Adversarial suite
         run: python -m unittest test_adversarial -v

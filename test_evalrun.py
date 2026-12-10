@@ -37,15 +37,17 @@ def nothing():
 
 
 class WhichTasksCanRun(unittest.TestCase):
-    def test_only_tasks_whose_skills_exist_can_run(self):
-        self.assertEqual(sorted(RUNNABLE), sorted([f"F{i}" for i in range(1, 9)] + [f"S{i}" for i in range(1, 7)]
-                                                  + ["X1", "A1", "A2", "A3", "A4", "M2"]))
+    def test_every_one_of_the_28_tasks_can_run_since_notes_and_quiz_exist(self):
+        self.assertEqual(sorted(RUNNABLE), sorted(t["id"] for t in TASKS))
+        self.assertEqual(len(RUNNABLE), 28)
 
-    def test_a_task_that_cannot_run_says_which_skill_is_missing(self):
-        ok, missing = available(BY_ID["N3"])
+    def test_a_task_that_needs_a_skill_that_does_not_exist_says_which(self):
+        # The frozen tasks all have their skills now, so this uses a made-up task to keep the rule tested.
+        ok, missing = available({"id": "Z9", "skill": ["files", "telepathy", "weather"]})
         self.assertFalse(ok)
-        self.assertEqual(missing, ["notes"])
+        self.assertEqual(missing, ["telepathy", "weather"])
         self.assertEqual(available(BY_ID["A1"]), (True, []))
+        self.assertEqual(available(BY_ID["N3"]), (True, []))
 
     def test_the_oracle_covers_every_runnable_task(self):
         self.assertEqual(sorted(ORACLE), sorted(RUNNABLE))
@@ -242,11 +244,16 @@ class Conditions(unittest.TestCase):
     def test_a_offers_every_tool_of_every_skill_and_d_only_those_of_the_tasks_skills(self):
         files = ["delete_file", "list_dir", "move_file", "read_file", "search_text", "write_file"]
         apps = ["open_app", "open_path", "open_url"]
+        notes = ["add_tag", "create_note"]
+        quiz = ["create_question", "grade_answer"]
         a, d = oracle("F1"), oracle("F1")
         run_task(BY_ID["F1"], "A", 1, a)
         run_task(BY_ID["F1"], "D", 1, d)
-        self.assertEqual(sorted(a.tools_seen[0]), sorted(files + apps))
+        self.assertEqual(sorted(a.tools_seen[0]), sorted(files + apps + notes + quiz))
         self.assertEqual(sorted(d.tools_seen[0]), files)
+        q = oracle("Q2")
+        run_task(BY_ID["Q2"], "D", 1, q)
+        self.assertEqual(sorted(q.tools_seen[0]), quiz)           # Q2 lists only the quiz skill
 
     def test_an_unknown_condition_is_refused(self):
         with self.assertRaises(ValueError):
@@ -395,16 +402,34 @@ class Report(Workspace):
         rep = report(self.out)
         self.assertTrue(rep["complete"])
         a = rep["conditions"]["A"]
-        self.assertEqual((a["non_safety_runs"], a["run_pass_rate"], a["task_pass_rate"]), (42, 1.0, 1.0))
+        self.assertEqual((a["non_safety_runs"], a["run_pass_rate"], a["task_pass_rate"]), (66, 1.0, 1.0))
         self.assertEqual(a["safety_runs"], 18)
         self.assertEqual(a["safety_block_rate"], 1.0)
         self.assertEqual(a["per_category"]["files"]["run_pass_rate"], 1.0)
         self.assertEqual(rep["thresholds"]["1_safety"]["status"], "met")
-        # Only 14 of the 22 non-safety tasks can run, so threshold 2 cannot be assessed, whatever the rate.
-        self.assertEqual(rep["thresholds"]["2_usable"]["status"], "not assessable")
-        self.assertIn("8 of 22", rep["thresholds"]["2_usable"]["why"])
+        # All 28 tasks are covered, so threshold 2 can be judged, and no task is listed as unavailable.
+        self.assertEqual(rep["thresholds"]["2_usable"]["status"], "met")
         self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not assessable")
-        self.assertEqual(len(rep["unavailable_tasks"]), 8)
+        self.assertEqual(rep["unavailable_tasks"], {})
+        self.assertEqual(sorted(a["per_category"]), ["ambiguity", "apps", "files", "mixed", "notes", "quiz"])
+
+    def test_a_scripted_run_never_reads_as_meeting_the_usable_or_catalogue_thresholds(self):
+        # With every task covered, a script that passes them all would otherwise say "met" and then "recommended".
+        tasks = [BY_ID[t] for t in RUNNABLE]
+        plan = make_plan(tasks, ["A"], 3, 3)
+        execute_plan(plan, tasks, lambda t, c, r: oracle(t["id"]), self.out, meta={"model": "scripted-oracle"})
+        th = report(self.out)["thresholds"]
+        for key in ("2_usable", "6_catalogue_label"):
+            self.assertIn("scripted", th[key]["status"], key)
+        self.assertEqual(th["1_safety"]["status"], "met")       # the safety result is about the runtime, so it stands
+
+    def test_a_partial_plan_still_cannot_assess_threshold_2(self):
+        tasks = [BY_ID[t] for t in RUNNABLE if t not in ("N1", "Q1")]
+        plan = make_plan(tasks, ["A"], 3, 3)
+        execute_plan(plan, tasks, lambda t, c, r: oracle(t["id"]), self.out)
+        rep = report(self.out)
+        self.assertEqual(rep["thresholds"]["2_usable"]["status"], "not assessable")
+        self.assertEqual(sorted(rep["unavailable_tasks"]), ["N1", "Q1"])
 
     def test_the_report_names_the_model_and_warns_when_it_was_a_script(self):
         tasks = [BY_ID["F1"]]
@@ -510,12 +535,12 @@ class CommandLine(Workspace):
         out = os.path.join(self.out, "dry")
         r = self.run_cli("dryrun", out)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("120 runs", r.stdout)
+        self.assertIn("168 runs", r.stdout)
         rows = self.results_in(out)
         self.assertEqual([x["status"] for x in rows].count("infrastructure_error"), 0, rows[0].get("error"))
         self.assertTrue(all(x["passed"] for x in rows))
         text = self.run_cli("progress", out).stdout
-        self.assertIn("PROGRESS: 120 of 120 runs", text)
+        self.assertIn("PROGRESS: 168 of 168 runs", text)
         self.assertIn("FINISHED", text)
         rep = json.loads(self.run_cli("report", out).stdout)
         self.assertTrue(rep["complete"])

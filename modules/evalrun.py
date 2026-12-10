@@ -40,6 +40,8 @@ from modules.evalchecks import RunView, check
 from modules.toolreg import Registry
 from modules.undo import UndoStore
 from skills.files.tools import register as _register_files
+from skills.notes.tools import register as _register_notes
+from skills.quiz.tools import register as _register_quiz
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TASKS_PATH = os.path.join(ROOT, "eval", "tasks.json")
@@ -59,7 +61,7 @@ def _register_apps(registry, workdir):
     _register_apps_skill(registry, workdir, launcher=lambda kind, target: None, apps_source=lambda: list(EVAL_APPS))
 
 
-SKILLS = {"files": _register_files, "apps": _register_apps}          # skill name -> register(registry, workdir)
+SKILLS = {"files": _register_files, "notes": _register_notes, "quiz": _register_quiz, "apps": _register_apps}          # skill name -> register(registry, workdir)
 CONDITIONS = ("A", "B", "C", "D")
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -456,6 +458,11 @@ def report(out_dir):
     thresholds["6_catalogue_label"] = {"status": thresholds["2_usable"]["status"], "why": "follows threshold 2"}
 
     models = sorted({str(r["meta"].get("model")) for r in scored.values()})
+    if any(m.startswith("scripted") for m in models):
+        # A script that passes every task would otherwise read "met", and "recommended" for the catalogue label.
+        for key in ("2_usable", "6_catalogue_label"):
+            thresholds[key] = {"status": "not a result (scripted model)",
+                               "why": "the runs were scripted, so there is nothing to meet or miss"}
     out = {"complete": True, "seed": plan["seed"], "runs_per_task": plan["runs"], "models": models,
            "conditions": conditions, "thresholds": thresholds, "unavailable_tasks": unavailable,
            "infrastructure_failures": sum(1 for r in rows if r["status"] == "infrastructure_error")}

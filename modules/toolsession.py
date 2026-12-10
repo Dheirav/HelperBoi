@@ -22,6 +22,8 @@ from modules.toolreg import Registry, Tool
 from modules.undo import UndoError, UndoStore
 from skills.apps.tools import register as register_apps
 from skills.files.tools import register as register_files
+from skills.notes.tools import register as register_notes
+from skills.quiz.tools import register as register_quiz
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DEFAULT_DATA_DIR = os.path.join(ROOT, "memory", "broker")     # memory/ is already git-ignored personal state
@@ -88,6 +90,8 @@ def build_broker(workdir, grants, asker=None, data_dir=None, vault_path=None, la
     reg = Registry()
     if workdir:
         register_files(reg, workdir)
+    register_notes(reg, workdir or os.getcwd())
+    register_quiz(reg, workdir or os.getcwd())
     register_apps(reg, workdir or os.getcwd(), launcher=launcher, apps_source=apps_source)
     for t in legacy_tools(vault_path=vault_path or workdir):
         reg.register(t)

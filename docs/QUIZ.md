@@ -1,6 +1,6 @@
 # Quiz skill: data and grounding design
 
-Status: proposal, 2026-11-18. Milestone M5. Nothing here is built.
+Status: proposal, 2026-11-18. Milestone M5. Only the first slice is built (2026-12-10, for M2): cloze questions and a key-term grader with no model and no storage, in `skills/quiz/`. Everything else here, including the model-written questions, the judge, the schedule and the SQLite tables, is not built.
 
 The failure to design against: a small local model that writes a quiz will sometimes invent questions the source never supports, or phrase a true fact with the wrong answer key. A quiz that teaches something false is worse than no quiz. The screenvoice narration work showed the same thing: the model's rewrite was where meaning got lost, and a metric that compares the output against the source caught it. So the rule is that no question is shown unless it is checked against the text it came from.
 
