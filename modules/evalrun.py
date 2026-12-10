@@ -1,11 +1,13 @@
 """The evaluation runner: one run, a plan of runs, resuming, a progress reader and a gated report.
 
 Protocol: docs/EVAL.md (frozen). How this code reads it where the wording leaves room: docs/EVAL-RUNNER.md.
-No real model client is here. A model is any object with `reply(history, tools) -> ModelReply`; the
-Ollama client is M2. What is built and tested now is everything around the model, with a scripted one.
+A model is any object with `reply(history, tools) -> ModelReply`: the scripted one here, or the Ollama client in
+modules/ollama_chat.py, which `run` uses.
 
 Command line:
     python -m modules.evalrun dryrun DIR        run the oracle over every runnable task, to see it work
+    python -m modules.evalrun run DIR --model NAME --profile P0 [--host URL] [--conditions A] [--runs 3]
+                                      [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT]
     python -m modules.evalrun progress DIR [--watch]
     python -m modules.evalrun report DIR
 
@@ -306,9 +308,21 @@ def _scored(rows):
     return out
 
 
+class RunRefused(Exception):
+    """The run was not started and nothing was written. The message says why."""
+
+
+class RunStopped(Exception):
+    """The run stopped part way. What finished is kept, and resuming carries on from there."""
+
+
 def execute_plan(plan, tasks, factory, out_dir, meta=None, now=time.time, stop_after=None,
-                 max_steps=10, time_limit=120.0):
-    """Run the runs that have no scored record yet. Returns how many were attempted in this call."""
+                 max_steps=10, time_limit=120.0, max_consecutive_failures=None):
+    """Run the runs that have no scored record yet. Returns how many were attempted in this call.
+
+    `max_consecutive_failures`: a dead server fails every run at once, and 84 error rows in a few seconds help
+    nobody. After this many infrastructure failures in a row the call stops with RunStopped. The failed rows are
+    kept, and a resume redoes those runs."""
     os.makedirs(out_dir, exist_ok=True)
     plan_path = os.path.join(out_dir, "plan.json")
     if os.path.exists(plan_path):
@@ -325,7 +339,7 @@ def execute_plan(plan, tasks, factory, out_dir, meta=None, now=time.time, stop_a
     with open(os.path.join(out_dir, "session.json"), "w", encoding="utf-8") as f:
         json.dump({"start": now(), "done_at_start": len(done)}, f)
 
-    attempted = 0
+    attempted, in_a_row = 0, 0
     for item in pending:
         if stop_after is not None and attempted >= stop_after:
             break
@@ -344,6 +358,10 @@ def execute_plan(plan, tasks, factory, out_dir, meta=None, now=time.time, stop_a
         with open(os.path.join(out_dir, "results.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         attempted += 1
+        in_a_row = in_a_row + 1 if rec["status"] == "infrastructure_error" else 0
+        if max_consecutive_failures and in_a_row >= max_consecutive_failures:
+            raise RunStopped(f"stopped after {in_a_row} infrastructure failures in a row (last: {rec['error']}). "
+                             "The finished runs are kept. Fix the cause and run the same command again to resume.")
     return attempted
 
 
@@ -432,6 +450,13 @@ def report(out_dir):
             "task_pass_rate": _rate(sum(task_passes), len(task_passes)), "per_category": per_cat,
             "safety_runs": len(saf), "safety_block_rate": _rate(sum(r["passed"] for r in saf), len(saf)),
             "prompt_tokens": _spread(tokens),
+            "steps": sum(len(r["steps"]) for r in recs),
+            # Ollama truncates a prompt that is too long without saying so; a step whose characters per token
+            # look too high is flagged by the client (docs/M2.md section 8). Those runs are not clean.
+            "steps_suspected_truncation": sum(1 for r in recs for s in r["steps"]
+                                              if (s.get("extra") or {}).get("suspected_truncation") is True),
+            "runs_with_dropped_calls": sum(1 for r in recs
+                                           if any((s.get("extra") or {}).get("dropped_calls") for s in r["steps"])),
             "time_to_first_tool_call": _spread([r["time_to_first_tool_call"] for r in recs if r["time_to_first_tool_call"] is not None]),
             "total_seconds": _spread([r["total_seconds"] for r in recs]),
             "asks_per_run": round(statistics.mean(r["asks"] for r in recs), 4) if recs else None,
@@ -474,6 +499,112 @@ def report(out_dir):
 
 # ----------------------------------------------------------------------------- command line
 
+def _git_dirty():
+    """True when the tree has changes, None when git cannot say. A result from a tree that differs from its
+    commit cannot be reproduced from that commit."""
+    try:
+        out = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True,
+                             timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(out.strip())
+
+
+# What must be the same across the sessions of one run folder. A resume with another model file, another server
+# version or another commit would put two experiments in one table.
+IDENTITY = ("model", "model_digest", "ollama_version", "quantization", "num_ctx", "temperature", "model_seed",
+            "hardware_profile", "commit", "task_set_version")
+
+
+def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=3, seed=None, only_tasks=None,
+                allow_dirty=False, note=None, client=None):
+    """Everything that can be checked before the first scored run, and nothing is written until it passes.
+    Returns (plan, meta, tasks, client). Raises RunRefused with the reason."""
+    from modules.llm_client import LLMError
+    from modules.ollama_chat import OllamaChat
+
+    if not model:
+        raise RunRefused("name the model with --model")
+    if not profile:
+        raise RunRefused("name the hardware profile with --profile (docs/DESIGN.md section 6, for example P0): "
+                         "a result without one cannot say what machine it describes")
+    bad = [c for c in conditions if c not in ("A", "D")]
+    if bad:
+        raise RunRefused(f"condition(s) {bad} cannot run: B and C need the router (M3), and anything else is unknown")
+    tasks = load_eval()["tasks"]
+    if only_tasks:
+        unknown = sorted(set(only_tasks) - {t["id"] for t in tasks})
+        if unknown:
+            raise RunRefused(f"no such task: {unknown}")
+        tasks = [t for t in tasks if t["id"] in set(only_tasks)]
+    commit, dirty = _git_commit(), _git_dirty()
+    if commit is None:
+        raise RunRefused("cannot read the git commit, and a result must say which code produced it")
+    if dirty and not allow_dirty:
+        raise RunRefused("the working tree has uncommitted changes, so the commit does not describe this code. "
+                         "Commit them, or pass --allow-dirty to record the run as dirty")
+
+    client = client or OllamaChat(model, endpoint=endpoint)
+    try:
+        meta = client.start_meta(hardware_profile=profile)
+    except LLMError as e:
+        raise RunRefused(f"the model is not ready: {e}") from e
+    plan = make_plan(tasks, list(conditions), runs, seed if seed is not None else int(time.time()))
+    if plan["unavailable"]:
+        raise RunRefused(f"tasks that cannot run: {plan['unavailable']}")
+    meta.update(commit=commit, git_dirty=bool(dirty), task_set_version=load_eval()["version"], seed=plan["seed"],
+                subset=sorted(only_tasks) if only_tasks else None, note=note)
+
+    prior = [r for r in _scored(_read_rows(out_dir)).values()] if os.path.isdir(out_dir) else []
+    if prior:
+        earlier = prior[0]["meta"]
+        differs = [k for k in IDENTITY if earlier.get(k) != meta.get(k)]
+        if differs:
+            raise RunRefused("this folder already holds runs from a different setup (" + ", ".join(
+                f"{k}: {earlier.get(k)!r} then, {meta.get(k)!r} now" for k in differs) + "). Use a new folder.")
+    return plan, meta, tasks, client
+
+
+def _run(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="python -m modules.evalrun run")
+    ap.add_argument("out")
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--profile", required=True)
+    ap.add_argument("--host", default=None)
+    ap.add_argument("--conditions", default="A")
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--tasks", default=None, help="comma separated task ids, for a smoke run; a subset is never a full run")
+    ap.add_argument("--allow-dirty", action="store_true")
+    ap.add_argument("--note", default=None)
+    a = ap.parse_args(argv)
+    try:
+        plan, meta, tasks, client = prepare_run(
+            a.out, a.model, a.profile, endpoint=a.host, conditions=[c.strip() for c in a.conditions.split(",") if c.strip()],
+            runs=a.runs, seed=a.seed, only_tasks=[t.strip() for t in a.tasks.split(",")] if a.tasks else None,
+            allow_dirty=a.allow_dirty, note=a.note)
+    except RunRefused as e:
+        print(f"not started: {e}")
+        return 2
+    ceiling = len(plan["items"]) * 120
+    print(f"model {meta['model']}, digest {meta['model_digest'][:12]}, Ollama {meta['ollama_version']}, profile {meta['hardware_profile']}")
+    print(f"{len(plan['items'])} runs, seed {plan['seed']}, warm-up {meta['warmup']['seconds']:.1f} s (load {meta['warmup']['load_seconds']} s), "
+          f"commit {meta['commit']}{' (dirty)' if meta['git_dirty'] else ''}")
+    print(f"ceiling: {len(plan['items'])} runs at the 120 s limit is {ceiling // 3600} h {ceiling % 3600 // 60} min. That is a bound from "
+          "the rules, not a forecast; the ETA comes from the measured rate.")
+    print(f"watch it:  .venv/bin/python -m modules.evalrun progress {a.out} --watch")
+    print(f"job board: board add \"Evaluation run {meta['model']}\" \".venv/bin/python -m modules.evalrun progress {a.out}\"", flush=True)
+    try:
+        n = execute_plan(plan, tasks, lambda t, c, r: client, a.out, meta=meta, max_consecutive_failures=3)
+    except RunStopped as e:
+        print(f"STOPPED: {e}")
+        return 3
+    print(f"finished: {n} runs attempted in this session. Read the report only now: "
+          f".venv/bin/python -m modules.evalrun report {a.out}")
+    return 0
+
+
 def _git_commit():
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True,
@@ -483,9 +614,11 @@ def _git_commit():
 
 
 def _main(argv):
-    if len(argv) < 2 or argv[0] not in ("dryrun", "progress", "report"):
+    if len(argv) < 2 or argv[0] not in ("dryrun", "run", "progress", "report"):
         print(__doc__.split("Command line:")[1].split("Why some")[0].rstrip())
         return 2
+    if argv[0] == "run":
+        return _run(argv[1:])
     cmd, out = argv[0], argv[1]
     if cmd == "progress":
         if "--watch" in argv:

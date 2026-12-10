@@ -34,7 +34,7 @@ Implemented and tested with the scripted model:
 
 Not built yet:
 
-- A command that runs a plan with the real client (`evalrun run`, M2 step 4). The client itself exists: temperature 0.2, context length 8192, the warm-up call, token counts and timings from Ollama's own fields, the model digest, and the GPU memory before the model is loaded. A step record now carries an `extra` block from it (dropped calls, suspected truncation, load time). It has not been run against a real server since the probe of 2026-12-10, `docs/M2.md` section 8.
+- A run with a real model. The client (`modules/ollama_chat.py`) and the command that uses it (`evalrun run`, below) are built and tested against a fake server, and neither has been run against a real server since the probe of 2026-12-10 (`docs/M2.md` section 8). A step record carries an `extra` block from the client (dropped calls, suspected truncation, load time), and the report counts them.
 - Conditions B and C, which need the skill index and the router (M3). Asking for them raises an error. Conditions A and D run. They now differ: A offers every tool of every built skill (files and apps), D offers only the tools of the skills the task lists.
 - Nothing is left unbuilt for coverage: all 28 tasks can run since the `notes` and `quiz` skills were built (2026-12-10, `docs/M2.md` section 9), and the plan has nothing unavailable. The quiz tasks Q1 to Q4 and M1 test tool use only, because the quiz tools write no question with a model.
 
@@ -55,10 +55,13 @@ The apps skill is registered with a stub launcher that does nothing and a fixed 
 
 ```
 .venv/bin/python -m modules.evalrun dryrun DIR        # oracle over every runnable task; measures nothing about a model
+.venv/bin/python -m modules.evalrun run DIR --model qwen2.5:7b --profile P0 [--host URL] [--conditions A] [--runs 3] [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT]
 .venv/bin/python -m modules.evalrun progress DIR      # PROGRESS: n of total runs, ELAPSED, ETA once measured
 .venv/bin/python -m modules.evalrun progress DIR --watch
 .venv/bin/python -m modules.evalrun report DIR
 ```
+
+`run` refuses to start, and writes nothing, unless: a model and a hardware profile are named, the conditions are A or D, the tree is clean (or `--allow-dirty` records that it is not), the git commit can be read, the server is up, the model is pulled and lists the `tools` capability, and the server loaded the context length that was asked for. It then does an unscored warm-up call and records the server version, the model digest, the quantization, the commit, the task set version, the seed and the GPU memory in use before loading. Every row of the results file carries that block. A folder that already holds runs is resumed only if the model, digest, server version, quantization, context, temperature, hardware profile, commit and task set version are all the same, because otherwise one table would hold two experiments. After three infrastructure failures in a row it stops, so a dead server leaves three error rows and not eighty-four, and the same command resumes. `--tasks` makes a smoke run, which the report never treats as a full evaluation: it lists the other tasks as not covered and does not judge threshold 2.
 
 The progress reader prints an ETA only after 5 runs have finished in the current session, and derives it from that session's measured rate, so a resumed job is not slowed in the estimate by hours of idle time.
 
