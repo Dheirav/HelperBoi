@@ -90,9 +90,8 @@ class Refusals(Env):
     def test_no_model(self):
         self.assertIn("--model", self.refused(model=""))
 
-    def test_condition_b_and_unknown_ones_cannot_run(self):
-        for cond in ("B", "Z"):
-            self.assertIn("cannot run", self.refused(conditions=["A", cond]))
+    def test_an_unknown_condition_cannot_run(self):
+        self.assertIn("cannot run", self.refused(conditions=["A", "Z"]))
 
     def test_an_unknown_task(self):
         self.assertIn("F99", self.refused(only_tasks=["F1", "F99"]))
@@ -395,6 +394,28 @@ class ConditionCRuns(Env):
         code, text = self.run_cli("--conditions", "C")
         self.assertEqual(code, 2)
         self.assertIn("embed_model_digest", text)
+
+
+class ConditionBRuns(Env):
+    def test_a_run_of_b_offers_only_use_skill_first_needs_no_router_and_records_what_was_loaded(self):
+        code, text = self.run_cli("--conditions", "B")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("router:", text)
+        self.assertEqual([p for m, p, b in self.fake.seen if p == "/api/embed"], [])
+        sent = [b for m, p, b in self.fake.seen if p == "/api/chat" and "tools" in b]
+        self.assertEqual([t["function"]["name"] for t in sent[0]["tools"]], ["use_skill"])
+        rows = self.rows()
+        self.assertEqual([r["condition"] for r in rows], ["B"] * 3)
+        # The fake model calls list_dir at once, which is not loaded, so the call is an unknown tool. Its answer
+        # still names the right files, so F1's checks pass: nothing in F1 needs the call to have worked.
+        self.assertTrue(all(r["status"] == "scored" and r["skills_loaded"] == [] for r in rows))
+        self.assertTrue(all(r["calls"][0]["rule"] == "unknown-tool" for r in rows))
+
+    def test_a_plan_can_hold_conditions_a_b_c_and_d_together(self):
+        serve_embedding(self.fake)
+        plan, meta, tasks, client, router = self.prepare(conditions=["A", "B", "C", "D"])
+        self.assertEqual({i["condition"] for i in plan["items"]}, {"A", "B", "C", "D"})
+        self.assertEqual(len(plan["items"]), 12)
 
 
 class StoppingRule(unittest.TestCase):

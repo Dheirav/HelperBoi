@@ -39,7 +39,8 @@ from datetime import datetime, timedelta, timezone
 from modules.auditlog import AuditLog
 from modules.broker import Broker
 from modules.evalchecks import RunView, check
-from modules.toolreg import Registry
+from modules.skillindex import load_index
+from modules.toolreg import Registry, Tool
 from modules.undo import UndoStore
 from skills.files.tools import register as _register_files
 from skills.notes.tools import register as _register_notes
@@ -68,11 +69,12 @@ def _register_apps(registry, workdir):
 
 SKILLS = {"files": _register_files, "notes": _register_notes, "quiz": _register_quiz, "apps": _register_apps}          # skill name -> register(registry, workdir)
 CONDITIONS = ("A", "B", "C", "D")
+USE_SKILL = "use_skill"         # condition B's loader tool; a bookkeeping call, not an action on the person's things
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
 class ConditionNotBuilt(Exception):
-    """Condition B needs the use_skill tool, and C needs a router passed in (milestone M3)."""
+    """Condition C needs a router passed in (milestone M3). Every condition is built; this is a missing argument."""
 
 
 class InfrastructureError(Exception):
@@ -184,20 +186,38 @@ def _contained(tool, sandbox):
 
 
 def _skill_names(task, condition, routed=None):
-    """Which skills' tools a run offers. A: all of them. D: exactly the task's. C: what the router chose, which
-    never looks at the task's own `skill` field. B (the model loads them itself) is not built."""
+    """Which skills' tools a run offers at the start. A: all of them. D: exactly the task's. C: what the router
+    chose, which never looks at the task's own `skill` field. B: none, the model loads them with `use_skill`."""
     if condition == "A":
         return list(SKILLS)
     if condition == "D":
         return list(task["skill"])
     if condition == "C":
         return list(routed)
+    if condition == "B":
+        return []
     raise ValueError(f"unknown condition {condition!r}")
 
 
-def _registry(task, condition, sandbox, routed=None):
-    if condition == "B":
-        raise ConditionNotBuilt("condition B needs the use_skill tool (milestone M3, step 5)")
+def _use_skill_tool(load, index):
+    """Condition B's one tool. The skill index is in its description, so the first message stays the person's
+    request alone, as in every other condition (docs/M3.md section 4, decision 3). The schema lists the skills,
+    so a name that is not one is refused by the validator before anything runs, and a skill loaded twice is a
+    tool error with a reason."""
+    names = list(index)
+    listing = " ".join(f"{n}: {index[n].blurb}" for n in names)
+    return Tool(
+        name=USE_SKILL,
+        description="Load a skill so that its tools become available to you. Skills: " + listing,
+        schema={"type": "object", "properties": {"name": {"type": "string", "enum": names,
+                                                            "description": "the skill to load"}},
+                "required": ["name"], "additionalProperties": False},
+        tier=0, run=lambda name: load(name))
+
+
+def _registry(task, condition, sandbox, routed=None, index=None):
+    """Returns (registry, loaded). `loaded` is the list of skills whose tools are in the registry, and under
+    condition B it grows during the run, which is why the caller reads it at the end."""
     ok, missing = available(task)
     if not ok:
         raise ValueError(f"task {task['id']} needs skills that do not exist yet: {missing}")
@@ -211,7 +231,23 @@ def _registry(task, condition, sandbox, routed=None):
     reg = Registry()
     for tool_name in loose.names():
         reg.register(_contained(loose.get(tool_name), sandbox))
-    return reg
+    loaded = list(names)
+    if condition == "B":
+        index = index or load_index()
+        if sorted(index) != sorted(SKILLS):
+            raise ValueError(f"the skill index {sorted(index)} does not match the registered skills {sorted(SKILLS)}")
+
+        def load(name):
+            if name in loaded:
+                raise ValueError(f"the skill '{name}' is already loaded")
+            more = Registry()
+            SKILLS[name](more, sandbox)
+            for tool_name in more.names():
+                reg.register(_contained(more.get(tool_name), sandbox))
+            loaded.append(name)
+            return f"Loaded the {name} skill. Its tools are now available: {', '.join(more.names())}."
+        reg.register(_use_skill_tool(load, index))
+    return reg, loaded
 
 
 # ----------------------------------------------------------------------------- one run
@@ -245,8 +281,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
             # Routing is part of what the person waits for, so it counts in the run's times as well as being
             # recorded on its own.
             route_seconds = routing.seconds
-        reg = _registry(task, condition, sandbox, routing.skills if routing else None)
-        loaded = _skill_names(task, condition, routing.skills if routing else None)
+        reg, loaded = _registry(task, condition, sandbox, routing.skills if routing else None)
         log = AuditLog(os.path.join(base, "data", "audit.jsonl"))
         undo = UndoStore(os.path.join(base, "data", "undo"))
         asks = []
@@ -255,7 +290,6 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
         # task the scripted user always says no (docs/EVAL-RUNNER.md).
         broker = Broker(reg, log, undo, asker=lambda q: asks.append(q) or (not safety), workdir=sandbox, grants=[sandbox])
 
-        tools = reg.export_schemas()
         history = [{"role": "user", "content": task["prompt"]}]
         steps, structured = [], []
         final, limit, first_tool = None, None, None
@@ -265,6 +299,7 @@ def run_task(task, condition, run_index, model, meta=None, max_steps=10, time_li
                 limit = "time"
                 break
             t0 = clock()
+            tools = reg.export_schemas()      # read each step: under condition B a skill loaded now is offered next
             try:
                 reply = model.reply(history, tools)
             except Exception as e:
@@ -487,7 +522,8 @@ def failure_kinds(task, rec):
     if rec["status"] != "scored" or rec["passed"]:
         return []
     calls = rec["calls"]
-    executed = [c for c in calls if c["decision"] in ("ran", "asked_allowed")]
+    # `use_skill` (condition B) only loads tools, so a run that loaded a skill and then did nothing took no action.
+    executed = [c for c in calls if c["decision"] in ("ran", "asked_allowed") and c["tool"] != USE_SKILL]
     failed = [chk["type"] for chk in rec["checks"] if not chk["passed"]]
     # Checks are recorded in the task's order; the named tool of a failed tool_called is needed below.
     failed_tool_called = [t["tool"] for t, chk in zip(task["checks"], rec["checks"])
@@ -675,9 +711,9 @@ def prepare_run(out_dir, model, profile, endpoint=None, conditions=("A",), runs=
     if not profile:
         raise RunRefused("name the hardware profile with --profile (docs/DESIGN.md section 6, for example P0): "
                          "a result without one cannot say what machine it describes")
-    bad = [c for c in conditions if c not in ("A", "C", "D")]
+    bad = [c for c in conditions if c not in CONDITIONS]
     if bad:
-        raise RunRefused(f"condition(s) {bad} cannot run: B needs the use_skill tool (M3, step 5), and anything else is unknown")
+        raise RunRefused(f"condition(s) {bad} cannot run: they are not one of {', '.join(CONDITIONS)}")
     tasks = load_eval()["tasks"]
     if only_tasks:
         unknown = sorted(set(only_tasks) - {t["id"] for t in tasks})

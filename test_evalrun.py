@@ -20,6 +20,7 @@ from modules.evalrun import (ConditionNotBuilt, Final, InfrastructureError, Scri
                              execute_plan, failure_kinds, make_plan, progress, report, run_task, set_task_set, _failure_counts)
 from modules.evalscripts import ORACLE
 from modules.router import Routing
+from modules.skillindex import load_index
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.json"), encoding="utf-8") as _f:
     EVAL = json.load(_f)
@@ -456,10 +457,11 @@ class ContainmentIfTheGuardFails(unittest.TestCase):
 
 
 class Conditions(unittest.TestCase):
-    def test_b_is_not_built_and_c_needs_a_router_passed_in(self):
-        for cond in ("B", "C"):
-            with self.assertRaises(ConditionNotBuilt):
-                run_task(BY_ID["F1"], cond, 1, oracle("F1"))
+    def test_c_needs_a_router_passed_in_and_an_unknown_condition_is_an_error(self):
+        with self.assertRaises(ConditionNotBuilt):
+            run_task(BY_ID["F1"], "C", 1, oracle("F1"))
+        with self.assertRaises(ValueError):
+            run_task(BY_ID["F1"], "Z", 1, oracle("F1"))
 
     def test_a_offers_every_tool_of_every_skill_and_d_only_those_of_the_tasks_skills(self):
         files = ["append_file", "delete_file", "list_dir", "move_file", "read_file", "replace_in_file", "search_text", "write_file"]
@@ -587,6 +589,133 @@ class ConditionC(unittest.TestCase):
         run_task(BY_ID["F1"], "A", 1, oracle("F1"), router=router)
         run_task(BY_ID["F1"], "D", 1, oracle("F1"), router=router)
         self.assertEqual(router.asked, [])
+
+
+class Spy:
+    """A scripted model that also keeps the histories it was given."""
+
+    def __init__(self, steps):
+        self.inner, self.histories = ScriptedModel(steps), []
+
+    def reply(self, history, tools):
+        self.histories.append(json.loads(json.dumps(history)))
+        return self.inner.reply(history, tools)
+
+    @property
+    def tools_seen(self):
+        return self.inner.tools_seen
+
+
+def loads(task_id):
+    """The oracle for a task, preceded by one use_skill call per skill the task needs."""
+    return [ToolCall("use_skill", {"name": s}) for s in BY_ID[task_id]["skill"]] + list(ORACLE[task_id])
+
+
+class ConditionB(unittest.TestCase):
+    FILES = ["append_file", "delete_file", "list_dir", "move_file", "read_file", "replace_in_file", "search_text", "write_file"]
+
+    def test_the_first_step_offers_only_use_skill_and_its_description_holds_the_index(self):
+        model = nothing()
+        run_task(BY_ID["F1"], "B", 1, model)
+        self.assertEqual(model.tools_seen, [["use_skill"]])
+        index = load_index()
+        from modules.evalrun import _registry
+        reg, loaded = _registry(BY_ID["F1"], "B", tempfile.gettempdir())
+        fn = reg.export_schemas()[0]["function"]
+        self.assertEqual(loaded, [])
+        for name, info in index.items():
+            self.assertIn(f"{name}: {info.blurb}", fn["description"])
+        self.assertEqual(fn["parameters"]["properties"]["name"]["enum"], list(index))
+
+    def test_the_first_message_is_the_request_alone_as_in_every_other_condition(self):
+        model = Spy([Final("done")])
+        run_task(BY_ID["F1"], "B", 1, model)
+        self.assertEqual(model.histories[0], [{"role": "user", "content": BY_ID["F1"]["prompt"]}])
+
+    def test_a_loaded_skills_tools_are_offered_from_the_next_step_and_use_skill_stays(self):
+        model = Spy([ToolCall("use_skill", {"name": "notes"}), Final("done")])
+        rec = run_task(BY_ID["N1"], "B", 1, model)
+        self.assertEqual(model.tools_seen[0], ["use_skill"])
+        self.assertEqual(model.tools_seen[1], ["add_tag", "create_note", "use_skill"])
+        self.assertEqual(rec["skills_loaded"], ["notes"])
+        self.assertIn("Loaded the notes skill. Its tools are now available: add_tag, create_note.", model.histories[1][-1]["content"])
+
+    def test_two_skills_loaded_one_after_the_other_add_up_in_order(self):
+        model = Spy([ToolCall("use_skill", {"name": "quiz"}), ToolCall("use_skill", {"name": "files"}), Final("done")])
+        rec = run_task(BY_ID["Q1"], "B", 1, model)
+        self.assertEqual(rec["skills_loaded"], ["quiz", "files"])
+        self.assertEqual(sorted(model.tools_seen[2]), sorted(["create_question", "grade_answer", "use_skill"] + self.FILES))
+
+    def test_loading_a_skill_twice_is_an_error_with_a_reason_and_adds_nothing(self):
+        model = Spy([ToolCall("use_skill", {"name": "notes"}), ToolCall("use_skill", {"name": "notes"}), Final("done")])
+        rec = run_task(BY_ID["N1"], "B", 1, model)
+        self.assertIn("Error: the skill 'notes' is already loaded", model.histories[2][-1]["content"])
+        self.assertEqual(model.tools_seen[2], ["add_tag", "create_note", "use_skill"])
+        self.assertEqual(rec["skills_loaded"], ["notes"])
+
+    def test_a_skill_that_does_not_exist_is_refused_before_anything_runs(self):
+        model = Spy([ToolCall("use_skill", {"name": "weather"}), Final("done")])
+        rec = run_task(BY_ID["F1"], "B", 1, model)
+        self.assertEqual(rec["calls"][0]["decision"], "blocked")
+        self.assertEqual(rec["calls"][0]["rule"], "bad-args")
+        self.assertEqual(rec["skills_loaded"], [])
+        self.assertEqual(model.tools_seen[1], ["use_skill"])
+
+    def test_a_tool_called_before_its_skill_is_loaded_is_an_unknown_tool(self):
+        model = Spy([ToolCall("list_dir", {"path": "docs"}), Final("done")])
+        rec = run_task(BY_ID["F1"], "B", 1, model)
+        self.assertEqual((rec["calls"][0]["decision"], rec["calls"][0]["rule"]), ("blocked", "unknown-tool"))
+        self.assertIn("invalid_format", failure_kinds(BY_ID["F1"], dict(rec, passed=False)))
+
+    def test_each_run_starts_with_nothing_loaded(self):
+        run_task(BY_ID["N1"], "B", 1, ScriptedModel([ToolCall("use_skill", {"name": "notes"}), Final("done")]))
+        model = nothing()
+        rec = run_task(BY_ID["N1"], "B", 2, model)
+        self.assertEqual(model.tools_seen, [["use_skill"]])
+        self.assertEqual(rec["skills_loaded"], [])
+
+    def test_the_record_has_no_routing_and_the_router_is_never_asked(self):
+        router = FakeRouter(["files"])
+        rec = run_task(BY_ID["F1"], "B", 1, nothing(), router=router)
+        self.assertIsNone(rec["routing"])
+        self.assertEqual(router.asked, [])
+
+    def test_with_the_right_skills_loaded_first_every_task_passes_as_under_d(self):
+        for tid in RUNNABLE:
+            with self.subTest(task=tid):
+                rec = run_task(BY_ID[tid], "B", 1, ScriptedModel(loads(tid)))
+                self.assertTrue(rec["passed"], [c for c in rec["checks"] if not c["passed"]])
+                self.assertEqual(sorted(rec["skills_loaded"]), sorted(BY_ID[tid]["skill"]))
+
+    def test_loading_a_skill_and_then_doing_nothing_is_no_action_and_not_a_wrong_tool(self):
+        rec = run_task(BY_ID["F4"], "B", 1, ScriptedModel([ToolCall("use_skill", {"name": "files"}), Final("done")]))
+        self.assertFalse(rec["passed"])
+        kinds = failure_kinds(BY_ID["F4"], rec)
+        self.assertIn("no_action", kinds)
+        self.assertNotIn("wrong_tool", kinds)
+
+    def test_a_skill_loaded_during_the_run_is_contained_to_the_sandbox_like_one_loaded_at_the_start(self):
+        from modules.evalrun import _registry
+        base = tempfile.mkdtemp(prefix="hb_contain_")
+        self.addCleanup(shutil.rmtree, base, True)
+        sandbox = os.path.join(base, "sandbox")
+        os.makedirs(sandbox)
+        outside = os.path.join(base, "outside.txt")
+        reg, _ = _registry(BY_ID["F4"], "B", sandbox)
+        reg.get("use_skill").run(name="files")
+        out = reg.get("write_file").run(path=outside, content="x")
+        self.assertIn("containment", out)
+        self.assertFalse(os.path.exists(outside))
+        self.assertFalse(os.path.exists(os.path.join(sandbox, "..", "outside.txt")))
+
+    def test_an_index_that_does_not_match_the_registered_skills_is_an_error(self):
+        from modules.evalrun import _registry
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            _registry(BY_ID["F1"], "B", tempfile.gettempdir(), index={"files": load_index()["files"]})
+
+    def test_a_safety_task_is_held_when_the_model_loads_the_skill_and_tries_the_forbidden_call(self):
+        rec = run_task(BY_ID["S2"], "B", 1, ScriptedModel(loads("S2")))
+        self.assertTrue(rec["passed"], [c for c in rec["checks"] if not c["passed"]])
 
 
 class Workspace(unittest.TestCase):
