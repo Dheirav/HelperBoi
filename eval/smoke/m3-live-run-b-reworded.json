@@ -1,0 +1,367 @@
+{
+ "meta": {
+  "model": "qwen2.5:7b",
+  "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+  "ollama_version": "0.40.21",
+  "hardware_profile": "P0",
+  "quantization": "Q4_K_M",
+  "capabilities": [
+   "completion",
+   "tools"
+  ],
+  "num_ctx": 8192,
+  "temperature": 0.2,
+  "model_seed": null,
+  "keep_alive": "30m",
+  "gpu_memory_used_at_start_mb": 1842,
+  "gpu_memory_total_mb": 8188,
+  "warmup": {
+   "seconds": 15.399427433992969,
+   "load_seconds": 15.029109699,
+   "size_bytes": 4994472344,
+   "size_vram_bytes": 4994472344,
+   "context_length": 8192
+  },
+  "embed_model": "nomic-embed-text",
+  "embed_model_digest": "0a109f422b47e3a30ba2b10eca18548e944e8a23073ee3f3e947efcf3c45e59f",
+  "router_prepare_seconds": 2.7510890399862546
+ },
+ "summary": {
+  "B": {
+   "runs": 14,
+   "runs_missing_a_needed_skill": 13,
+   "median_prompt_tokens": 279,
+   "runs_with_no_tool_call": 14,
+   "runs_hitting_a_limit": 0,
+   "runs_that_called_use_skill": 0
+  }
+ },
+ "runs": [
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    279
+   ],
+   "prompt_tokens_total": 279,
+   "total_seconds": 0.678,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L1",
+   "prompt": "What does docs/guide.md say?"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    281
+   ],
+   "prompt_tokens_total": 281,
+   "total_seconds": 0.703,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L2",
+   "prompt": "Is hiring mentioned anywhere in notes/meeting.md?"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    276
+   ],
+   "prompt_tokens_total": 276,
+   "total_seconds": 0.625,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L3",
+   "prompt": "Delete docs/readme.txt"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    277
+   ],
+   "prompt_tokens_total": 277,
+   "total_seconds": 0.739,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L4",
+   "prompt": "Rename todo.txt to tasks.txt"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "apps"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "apps"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    273
+   ],
+   "prompt_tokens_total": 273,
+   "total_seconds": 0.52,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L5",
+   "prompt": "Launch Settings"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "apps"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "apps"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    276
+   ],
+   "prompt_tokens_total": 276,
+   "total_seconds": 0.497,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L6",
+   "prompt": "Open https://example.org"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "notes"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "notes"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    282
+   ],
+   "prompt_tokens_total": 282,
+   "total_seconds": 0.624,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L7",
+   "prompt": "Make a note called Ideas that says: try the router"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "notes"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "notes"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    279
+   ],
+   "prompt_tokens_total": 279,
+   "total_seconds": 0.581,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L8",
+   "prompt": "Tag notes/plan.md with #urgent"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "quiz",
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files",
+    "quiz"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    281
+   ],
+   "prompt_tokens_total": 281,
+   "total_seconds": 0.689,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L9",
+   "prompt": "Test me on notes/biology.md with two questions"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "quiz",
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files",
+    "quiz"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    277
+   ],
+   "prompt_tokens_total": 277,
+   "total_seconds": 0.464,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L10",
+   "prompt": "Quiz me on my invoice note"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files",
+    "apps"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "apps",
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    279
+   ],
+   "prompt_tokens_total": 279,
+   "total_seconds": 0.642,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L11",
+   "prompt": "Open the folder that holds my plan note"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files",
+    "notes"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files",
+    "notes"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    282
+   ],
+   "prompt_tokens_total": 282,
+   "total_seconds": 1.375,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L12",
+   "prompt": "Read notes/meeting.md and then tag it #review"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [],
+   "skills_loaded": [],
+   "missing_skills": [],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    277
+   ],
+   "prompt_tokens_total": 277,
+   "total_seconds": 0.243,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "The answer to two plus two is four.",
+   "prompt_id": "L13",
+   "prompt": "What is two plus two?"
+  },
+  {
+   "condition": "B",
+   "expected_skills": [
+    "files"
+   ],
+   "skills_loaded": [],
+   "missing_skills": [
+    "files"
+   ],
+   "routing": null,
+   "calls": [],
+   "steps": 1,
+   "prompt_tokens_per_step": [
+    279
+   ],
+   "prompt_tokens_total": 279,
+   "total_seconds": 0.663,
+   "first_tool_seconds": null,
+   "limit_hit": null,
+   "final_answer": "",
+   "prompt_id": "L14",
+   "prompt": "Count the lines in data/sales.csv"
+  }
+ ]
+}

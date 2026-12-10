@@ -4,7 +4,7 @@ import json
 import unittest
 
 from modules.evalrun import Final, ScriptedModel, ToolCall
-from modules.livecheck import PROMPTS, condensed, load_prompts, run_livecheck, summarise
+from modules.livecheck import PROMPTS, condensed, load_prompts, parse_conditions, run_livecheck, summarise
 from modules.router import Routing
 
 
@@ -112,6 +112,31 @@ class Summary(unittest.TestCase):
         self.assertEqual(row["steps"], 2)
         self.assertEqual(row["final_answer"], "done")
         self.assertNotIn("checks", row)
+
+
+class LostCalls(unittest.TestCase):
+    def rec(self, *extras):
+        return {"condition": "B", "skills_loaded": [], "routing": None, "calls": [], "total_seconds": 1.0,
+                "time_to_first_tool_call": None, "limit_hit": None, "final_answer": "",
+                "steps": [{"prompt_tokens": 250, "extra": e} for e in extras]}
+
+    def test_the_record_counts_the_steps_the_server_threw_away(self):
+        self.assertEqual(condensed(self.rec({"lost_call": True}), [])["lost_calls"], 1)
+        self.assertEqual(condensed(self.rec({}, {"lost_call": True}, {"lost_call": True}), [])["lost_calls"], 2)
+
+    def test_a_step_without_extra_counts_as_none_lost(self):
+        self.assertEqual(condensed(self.rec(None, {}), [])["lost_calls"], 0)
+
+
+class Conditions(unittest.TestCase):
+    def test_a_list_of_conditions_is_read_in_order(self):
+        self.assertEqual(parse_conditions("B"), ("B",))
+        self.assertEqual(parse_conditions("A, C"), ("A", "C"))
+
+    def test_an_unknown_or_empty_condition_is_refused(self):
+        for text in ("D", "A,E", "", " , "):
+            with self.assertRaises(ValueError):
+                parse_conditions(text)
 
 
 if __name__ == "__main__":

@@ -30,7 +30,8 @@ def condensed(rec, expected):
     return {"condition": rec["condition"], "expected_skills": expected, "skills_loaded": rec["skills_loaded"],
             "missing_skills": sorted(set(expected) - set(rec["skills_loaded"])),
             "routing": rec["routing"], "calls": calls, "steps": len(rec["steps"]),
-            "prompt_tokens_per_step": tokens, "prompt_tokens_total": sum(t for t in tokens if t),
+            "prompt_tokens_per_step": tokens,
+            "lost_calls": sum(1 for s in rec["steps"] if (s.get("extra") or {}).get("lost_call")), "prompt_tokens_total": sum(t for t in tokens if t),
             "total_seconds": round(rec["total_seconds"], 3), "first_tool_seconds": rec["time_to_first_tool_call"],
             "limit_hit": rec["limit_hit"], "final_answer": rec["final_answer"]}
 
@@ -63,6 +64,15 @@ def summarise(rows):
     return out
 
 
+def parse_conditions(text):
+    """`A,B,C` to ("A", "B", "C"). A name that is not a condition is refused, so a typo cannot quietly run less."""
+    names = tuple(n.strip() for n in text.split(",") if n.strip())
+    bad = [n for n in names if n not in ("A", "B", "C")]
+    if not names or bad:
+        raise ValueError(f"conditions must be some of A, B, C, got {text!r}")
+    return names
+
+
 def main(argv):
     import argparse
     from modules.ollama_chat import OllamaChat
@@ -72,14 +82,16 @@ def main(argv):
     ap.add_argument("out")
     ap.add_argument("--model", required=True)
     ap.add_argument("--host", default=None)
+    ap.add_argument("--conditions", default="A,B,C", help="for example B to rerun one column")
     a = ap.parse_args(argv)
+    conditions = parse_conditions(a.conditions)
     client = OllamaChat(a.model, endpoint=a.host)
     meta = client.start_meta(hardware_profile="P0")
     embedder = Embedder(endpoint=client.endpoint)
     meta.update(embedder.ensure_ready())
     router = Router(load_index(), embedder, top_k=TOP_K)
     meta["router_prepare_seconds"] = router.prepare()
-    rows = run_livecheck(load_prompts(), client, router)
+    rows = run_livecheck(load_prompts(), client, router, conditions=conditions)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump({"meta": meta, "summary": summarise(rows), "runs": rows}, f, indent=1, ensure_ascii=False)
     print(json.dumps(summarise(rows), indent=1))
