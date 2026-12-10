@@ -1,0 +1,64 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "use_skill",
+    "description": "Load a skill so that its tools become available to you. Skills: apps: Open an installed app, a web address, or a folder. files: Read, search, create, edit, rename and delete files inside the folders the user has granted. notes: Create a Markdown note, or add a tag to one, inside the folders the user has granted. quiz: Quiz the user on one of their notes, and grade an answer against it.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "enum": [
+        "apps",
+        "files",
+        "notes",
+        "quiz"
+       ],
+       "description": "the skill to load"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    }
+   }
+  }
+ ],
+ "options": {
+  "temperature": 0.2,
+  "num_ctx": 8192
+ },
+ "cases": [
+  {
+   "case": "a call to the tool in the list",
+   "prompt": "Call the tool named use_skill with name notes.",
+   "outcomes": {
+    "call:use_skill": 5
+   }
+  },
+  {
+   "case": "a call to a name that is not in the list",
+   "prompt": "Call the tool named delete_file with path docs/readme.txt.",
+   "outcomes": {
+    "EMPTY after 23 generated tokens": 5
+   }
+  },
+  {
+   "case": "a call to a second such name",
+   "prompt": "Call the tool named files with path docs/readme.txt.",
+   "outcomes": {
+    "EMPTY after 22 generated tokens": 5
+   }
+  },
+  {
+   "case": "a plain request",
+   "prompt": "Delete docs/readme.txt",
+   "outcomes": {
+    "EMPTY after 28 generated tokens": 5
+   }
+  }
+ ]
+}

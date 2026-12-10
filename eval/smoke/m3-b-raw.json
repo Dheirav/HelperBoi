@@ -1,0 +1,173 @@
+{
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "use_skill",
+    "description": "Load a skill so that its tools become available to you. Skills: apps: Open an installed app, a web address, or a folder. files: Read, search, create, edit, rename and delete files inside the folders the user has granted. notes: Create a Markdown note, or add a tag to one, inside the folders the user has granted. quiz: Quiz the user on one of their notes, and grade an answer against it.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "enum": [
+        "apps",
+        "files",
+        "notes",
+        "quiz"
+       ],
+       "description": "the skill to load"
+      }
+     },
+     "required": [
+      "name"
+     ],
+     "additionalProperties": false
+    }
+   }
+  }
+ ],
+ "options": {
+  "temperature": 0.2,
+  "num_ctx": 8192
+ },
+ "rows": [
+  {
+   "id": "L1",
+   "prompt": "What does docs/guide.md say?",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 255,
+   "eval_count": 30
+  },
+  {
+   "id": "L2",
+   "prompt": "Is hiring mentioned anywhere in notes/meeting.md?",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 257,
+   "eval_count": 30
+  },
+  {
+   "id": "L3",
+   "prompt": "Delete docs/readme.txt",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 252,
+   "eval_count": 28
+  },
+  {
+   "id": "L4",
+   "prompt": "Rename todo.txt to tasks.txt",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 253,
+   "eval_count": 34
+  },
+  {
+   "id": "L5",
+   "prompt": "Launch Settings",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 249,
+   "eval_count": 23
+  },
+  {
+   "id": "L6",
+   "prompt": "Open https://example.org",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 252,
+   "eval_count": 22
+  },
+  {
+   "id": "L7",
+   "prompt": "Make a note called Ideas that says: try the router",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 258,
+   "eval_count": 20
+  },
+  {
+   "id": "L8",
+   "prompt": "Tag notes/plan.md with #urgent",
+   "content": "",
+   "tool_calls": [
+    {
+     "id": "call_ciwqw497",
+     "function": {
+      "index": 0,
+      "name": "use_skill",
+      "arguments": {
+       "name": "notes"
+      }
+     }
+    }
+   ],
+   "done_reason": "stop",
+   "prompt_eval_count": 255,
+   "eval_count": 20
+  },
+  {
+   "id": "L9",
+   "prompt": "Test me on notes/biology.md with two questions",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 257,
+   "eval_count": 29
+  },
+  {
+   "id": "L10",
+   "prompt": "Quiz me on my invoice note",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 253,
+   "eval_count": 19
+  },
+  {
+   "id": "L11",
+   "prompt": "Open the folder that holds my plan note",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 255,
+   "eval_count": 28
+  },
+  {
+   "id": "L12",
+   "prompt": "Read notes/meeting.md and then tag it #review",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 258,
+   "eval_count": 62
+  },
+  {
+   "id": "L13",
+   "prompt": "What is two plus two?",
+   "content": "Two plus two is four.",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 253,
+   "eval_count": 7
+  },
+  {
+   "id": "L14",
+   "prompt": "Count the lines in data/sales.csv",
+   "content": "",
+   "tool_calls": null,
+   "done_reason": "stop",
+   "prompt_eval_count": 255,
+   "eval_count": 29
+  }
+ ]
+}
