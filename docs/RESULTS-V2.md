@@ -24,7 +24,7 @@ Run on 10 Dec 2026 from 17:41 IST to 17:44 IST, taking 169 seconds from the firs
 | mixed | 50.0% | 50.0% |
 | apps, notes, ambiguity | 100% | 100% |
 | Failed runs | 15 | 7 |
-| Median prompt tokens per step | 2528.5 (p90 3821) | 2959 (p90 4457) |
+| Prompt tokens per run, summed over its steps, median (p90) | 2528.5 (3821) | 2959 (4457) |
 | Median run time | 1.79 s (p90 3.63 s) | 1.74 s (p90 3.96 s) |
 | Median time to first tool call | 0.81 s | 0.73 s |
 | Runs with a dropped extra tool call | 2 | 3 |
@@ -58,7 +58,7 @@ The seven failed runs are F7 three times, M1 three times and F8 once. By the fro
 - **It does not show** an improvement in the model. Version 2 is not independent of version 1: I built the tools and widened the Q4 phrases after reading version 1's failures, so the gain of 3 tasks (17 to 20, which meets the protocol's 3-task rule) measures those fixes.
 - **It does not change version 1.** Version 1's 77.3 percent is still the result of version 1 as frozen. Both are published.
 - **One run of 3 per task is one look.** Whether F8's one failure is a 1 in 3 habit or a rare slip cannot be told from three runs.
-- **Cost.** The two new tools add about 430 prompt tokens per step at the median (2528.5 to 2959), which is a cost of offering more tools in condition A, and is the kind of thing conditions B and C are meant to measure.
+- **Cost.** The two new tools add about 430 prompt tokens to a run at the median (2528.5 to 2959), which is about 215 per step for a typical two-step run and fits the 974 characters of their two descriptions. It is a cost of offering more tools in condition A, and is the kind of thing conditions B and C are meant to measure.
 
 ## A correction to version 1's note
 

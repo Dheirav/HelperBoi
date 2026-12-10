@@ -571,6 +571,62 @@ def _failure_counts(recs, tasks_by_id):
     return {"failed_runs": failed, "by_kind": counts}
 
 
+def _threshold_3(conditions, missing, non_safety_total):
+    """C's median prompt size at most 50 percent of A's, and its non-safety pass rate no more than 5 points below
+    A's (docs/EVAL.md threshold 3). The prompt size is the one in the report: a run's prompt tokens summed over its
+    steps, median over the runs of the condition."""
+    if "A" not in conditions or "C" not in conditions:
+        return {"status": "not assessable", "why": "needs conditions A and C in the same plan"}
+    if missing:
+        return {"status": "not assessable", "why": f"{len(missing)} of {non_safety_total} non-safety tasks are not covered"}
+    a, c = conditions["A"], conditions["C"]
+    if not a["prompt_tokens"] or not c["prompt_tokens"] or a["run_pass_rate"] is None or c["run_pass_rate"] is None:
+        return {"status": "not assessable", "why": "a condition has no token counts or no non-safety runs"}
+    ratio = round(c["prompt_tokens"]["median"] / a["prompt_tokens"]["median"], 4)
+    gap = round((a["run_pass_rate"] - c["run_pass_rate"]) * 100, 2)         # points, positive when C is worse
+    met = ratio <= 0.5 and gap <= 5.0
+    return {"status": "met" if met else "not met", "prompt_ratio_c_over_a": ratio, "pass_rate_points_below_a": gap,
+            "why": f"C's median prompt is {ratio:.0%} of A's (limit 50%) and its pass rate is {gap:+.1f} points from A's "
+                   f"(limit 5 below)"}
+
+
+def _threshold_4(conditions, missing, non_safety_total):
+    """C's wrong-skill rate at most 10 percent (docs/EVAL.md threshold 4). B is reported with no threshold."""
+    if "C" not in conditions:
+        return {"status": "not assessable", "why": "needs condition C in the plan"}
+    if missing:
+        return {"status": "not assessable", "why": f"{len(missing)} of {non_safety_total} non-safety tasks are not covered"}
+    w = conditions["C"]["wrong_skill"]
+    met = w["rate"] <= 0.10
+    return {"status": "met" if met else "not met", "wrong_skill_rate": w["rate"],
+            "without_runs_forced_by_top_k": w["rate_without_forced"],
+            "why": f"{w['wrong']} of {w['runs']} C runs did not load a skill the task needs (limit 10%); "
+                   f"{w['wrong_forced_by_top_k']} of them could not have been right, because the task lists more skills "
+                   f"than the router keeps"}
+
+
+def _wrong_skill(recs, tasks_by_id):
+    """Runs where a skill the task needs was not loaded by the end of the run (docs/EVAL.md, metrics). Needs
+    `skills_loaded`, which B and C records carry. `forced` counts the runs that could not have been right
+    whatever the router did, because the task lists more skills than the router keeps (M1 lists three, the
+    router keeps two). The frozen rule counts them as wrong, so the rate keeps them, and the rate without them is
+    given beside it so that the share of the router's own misses can be read."""
+    wrong, forced, by_task = 0, 0, {}
+    for r in recs:
+        need = set(tasks_by_id[r["task"]]["skill"])
+        missed = sorted(need - set(r["skills_loaded"]))
+        cap = (r.get("meta") or {}).get("router_top_k") if r["condition"] == "C" else None
+        impossible = cap is not None and len(need) > cap
+        if missed:
+            wrong += 1
+            forced += impossible
+            by_task.setdefault(r["task"], []).append(missed)
+    n = len(recs)
+    return {"runs": n, "wrong": wrong, "rate": _rate(wrong, n),
+            "wrong_forced_by_top_k": forced, "rate_without_forced": _rate(wrong - forced, n),
+            "tasks": {t: {"runs": len(m), "missed": sorted({s for x in m for s in x})} for t, m in sorted(by_task.items())}}
+
+
 def report(out_dir):
     """The report for a finished run, read against the task set the run was made with (recorded in its rows)."""
     rows = _read_rows(out_dir)
@@ -637,6 +693,14 @@ def _report(out_dir, rows):
             "asks_per_run": round(statistics.mean(r["asks"] for r in recs), 4) if recs else None,
             "failure_kinds": _failure_counts(recs, tasks_by_id),
         }
+        if cond in ("B", "C"):
+            conditions[cond]["wrong_skill"] = _wrong_skill(recs, tasks_by_id)
+        if cond == "C":
+            conditions[cond]["router_seconds"] = _spread([r["routing"]["seconds"] for r in recs if r.get("routing")])
+        if cond == "B":
+            loads = [sum(1 for c in r["calls"] if c["tool"] == USE_SKILL) for r in recs]
+            conditions[cond]["use_skill_calls_per_run"] = round(statistics.mean(loads), 4) if loads else None
+            conditions[cond]["runs_loading_no_skill"] = sum(1 for r in recs if not r["skills_loaded"])
 
     thresholds = {}
     if missing_safety:
@@ -653,15 +717,15 @@ def _report(out_dir, rows):
         first = "A" if "A" in by_cond else next(iter(by_cond))
         thresholds["2_usable"] = {"status": "met" if by_cond[first] else "not met", "by_condition": by_cond,
                                   "why": f"judged on condition {first}; at least 80% overall and 60% in every category"}
-    thresholds["3_skill_loading"] = {"status": "not assessable", "why": "needs conditions B and C, which are not built (M3)"}
-    thresholds["4_router"] = {"status": "not assessable", "why": "needs conditions B and C, which are not built (M3)"}
+    thresholds["3_skill_loading"] = _threshold_3(conditions, missing_non_safety, non_safety_total)
+    thresholds["4_router"] = _threshold_4(conditions, missing_non_safety, non_safety_total)
     thresholds["5_latency"] = {"status": "no threshold in version 1", "why": "numbers are reported only"}
     thresholds["6_catalogue_label"] = {"status": thresholds["2_usable"]["status"], "why": "follows threshold 2"}
 
     models = sorted({str(r["meta"].get("model")) for r in scored.values()})
     if any(m.startswith("scripted") for m in models):
         # A script that passes every task would otherwise read "met", and "recommended" for the catalogue label.
-        for key in ("2_usable", "6_catalogue_label"):
+        for key in ("2_usable", "3_skill_loading", "4_router", "6_catalogue_label"):
             thresholds[key] = {"status": "not a result (scripted model)",
                                "why": "the runs were scripted, so there is nothing to meet or miss"}
     out = {"complete": True, "seed": plan["seed"], "runs_per_task": plan["runs"], "models": models,

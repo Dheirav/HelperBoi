@@ -864,6 +864,153 @@ class Progress(Workspace):
         self.assertIn("no run", progress(self.out).lower())
 
 
+def with_tokens(steps, per_step):
+    """The same scripted steps, each carrying a prompt token count, so the report has something to measure."""
+    import dataclasses
+    return [dataclasses.replace(st, prompt_tokens=per_step) for st in steps]
+
+
+class ByPrompt:
+    """A router that answers by the task's prompt, so each task can get its own skills."""
+
+    def __init__(self, answer, seconds=0.01):
+        self.answer, self.seconds = answer, seconds
+
+    def route(self, request):
+        task = next(t for t in TASKS if t["prompt"] == request)
+        skills = tuple(self.answer(task))
+        return Routing(skills=skills, scores={s: 1.0 for s in skills}, seconds=self.seconds)
+
+
+class ThresholdsThreeAndFour(Workspace):
+    META = {"model": "qwen-test", "router_top_k": 2}
+
+    def run_plan(self, conditions, router=None, a_tokens=1000, c_tokens=400, b_script=None, meta=None, tasks=None):
+        tasks = tasks or TASKS
+        plan = make_plan(tasks, conditions, 3, 4)
+
+        def factory(task, cond, run):
+            steps = list(ORACLE[task["id"]])
+            if cond == "B":
+                return ScriptedModel(b_script(task) if b_script else loads(task["id"]))
+            return ScriptedModel(with_tokens(steps, {"A": a_tokens, "C": c_tokens, "D": a_tokens}[cond]))
+        execute_plan(plan, tasks, factory, self.out, meta=dict(meta or self.META), router=router)
+        return report(self.out)
+
+    def right_router(self):
+        return ByPrompt(lambda t: t["skill"])
+
+    def test_a_router_that_keeps_the_pass_rate_and_cuts_the_prompt_meets_both(self):
+        rep = self.run_plan(["A", "C"], router=self.right_router())
+        t3, t4 = rep["thresholds"]["3_skill_loading"], rep["thresholds"]["4_router"]
+        self.assertEqual(t3["status"], "met")
+        self.assertEqual(t3["prompt_ratio_c_over_a"], 0.4)
+        self.assertEqual(t3["pass_rate_points_below_a"], 0.0)
+        self.assertEqual(t4["status"], "met")
+        self.assertEqual(rep["conditions"]["C"]["wrong_skill"]["wrong"], 0)
+
+    def test_a_prompt_that_is_not_small_enough_fails_threshold_3_even_with_every_run_passing(self):
+        rep = self.run_plan(["A", "C"], router=self.right_router(), c_tokens=600)
+        self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not met")
+        self.assertEqual(rep["thresholds"]["3_skill_loading"]["prompt_ratio_c_over_a"], 0.6)
+
+    def test_a_router_that_loads_the_wrong_skill_costs_passes_and_fails_both_thresholds(self):
+        rep = self.run_plan(["A", "C"], router=ByPrompt(lambda t: ["apps"] if t["skill"] != ["apps"] else ["files"]))
+        t3, t4 = rep["thresholds"]["3_skill_loading"], rep["thresholds"]["4_router"]
+        self.assertEqual(t3["status"], "not met")
+        self.assertGreater(t3["pass_rate_points_below_a"], 5.0)
+        self.assertEqual(t4["status"], "not met")
+        self.assertGreater(t4["wrong_skill_rate"], 0.10)
+
+    def test_m1_cannot_be_right_with_two_skills_and_is_shown_apart_from_the_routers_own_misses(self):
+        rep = self.run_plan(["A", "C"], router=ByPrompt(lambda t: t["skill"][:2]))
+        w = rep["conditions"]["C"]["wrong_skill"]
+        self.assertEqual(w["tasks"], {"M1": {"runs": 3, "missed": ["notes"]}})
+        self.assertEqual((w["wrong"], w["wrong_forced_by_top_k"]), (3, 3))
+        self.assertEqual(w["rate"], round(3 / 84, 4))
+        self.assertEqual(w["rate_without_forced"], 0.0)
+        self.assertEqual(rep["thresholds"]["4_router"]["status"], "met")          # 3.6 percent is under 10
+        self.assertEqual(rep["thresholds"]["4_router"]["without_runs_forced_by_top_k"], 0.0)
+
+    def test_a_miss_on_a_task_that_the_router_could_have_got_is_not_counted_as_forced(self):
+        rep = self.run_plan(["A", "C"], router=ByPrompt(lambda t: ["quiz"] if t["id"] == "F1" else t["skill"][:2]))
+        w = rep["conditions"]["C"]["wrong_skill"]
+        self.assertEqual((w["wrong"], w["wrong_forced_by_top_k"]), (6, 3))
+        self.assertEqual(w["rate_without_forced"], round(3 / 84, 4))
+
+    def test_a_task_with_exactly_as_many_skills_as_the_router_keeps_is_not_forced(self):
+        # Q1 needs two skills and the router keeps two, so a miss there is the router's own.
+        rep = self.run_plan(["A", "C"], router=ByPrompt(lambda t: ["apps", "notes"] if t["id"] == "Q1" else t["skill"][:2]))
+        w = rep["conditions"]["C"]["wrong_skill"]
+        self.assertEqual((w["wrong"], w["wrong_forced_by_top_k"]), (6, 3))
+        self.assertEqual(set(w["tasks"]), {"M1", "Q1"})
+
+    def test_the_cap_applies_to_the_router_only_and_not_to_a_b_run_that_loaded_too_few(self):
+        # The meta is shared by every condition of a plan, so it holds router_top_k for B's records too.
+        rep = self.run_plan(["A", "B"], b_script=lambda t: [ToolCall("use_skill", {"name": s}) for s in t["skill"][:2]] + list(ORACLE[t["id"]]))
+        w = rep["conditions"]["B"]["wrong_skill"]
+        self.assertEqual((w["wrong"], w["wrong_forced_by_top_k"]), (3, 0))
+
+    def test_without_a_there_is_no_threshold_3_even_with_c_and_d(self):
+        rep = self.run_plan(["C", "D"], router=self.right_router())
+        self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not assessable")
+        self.assertEqual(rep["thresholds"]["4_router"]["status"], "met")
+
+    def test_the_prompt_size_is_the_median_and_not_the_slowest_tenth(self):
+        from modules.evalrun import _threshold_3
+        a = {"prompt_tokens": {"median": 1000, "p90": 1000}, "run_pass_rate": 0.9}
+        c = {"prompt_tokens": {"median": 500, "p90": 2000}, "run_pass_rate": 0.9}
+        self.assertEqual(_threshold_3({"A": a, "C": c}, [], 22)["status"], "met")
+
+    def test_the_boundaries_are_inclusive(self):
+        def cond(median, rate):
+            return {"prompt_tokens": {"median": median, "p90": median}, "run_pass_rate": rate}
+        from modules.evalrun import _threshold_3, _threshold_4
+        self.assertEqual(_threshold_3({"A": cond(1000, 0.90), "C": cond(500, 0.85)}, [], 22)["status"], "met")
+        self.assertEqual(_threshold_3({"A": cond(1000, 0.90), "C": cond(501, 0.85)}, [], 22)["status"], "not met")
+        self.assertEqual(_threshold_3({"A": cond(1000, 0.90), "C": cond(500, 0.8499)}, [], 22)["status"], "not met")
+        self.assertEqual(_threshold_3({"A": cond(1000, 0.80), "C": cond(500, 0.95)}, [], 22)["status"], "met")   # better than A is fine
+        c = lambda r: {"C": {"wrong_skill": {"rate": r, "wrong": 0, "runs": 1, "rate_without_forced": 0, "wrong_forced_by_top_k": 0}}}
+        self.assertEqual(_threshold_4(c(0.10), [], 22)["status"], "met")
+        self.assertEqual(_threshold_4(c(0.1001), [], 22)["status"], "not met")
+
+    def test_without_a_or_without_c_threshold_3_is_not_assessable_and_without_c_neither_is_4(self):
+        rep = self.run_plan(["A", "D"])
+        self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not assessable")
+        self.assertEqual(rep["thresholds"]["4_router"]["status"], "not assessable")
+
+    def test_a_plan_that_covers_only_some_tasks_is_not_assessable(self):
+        rep = self.run_plan(["A", "C"], router=self.right_router(), tasks=[BY_ID["F1"], BY_ID["F4"], BY_ID["S1"]])
+        self.assertEqual(rep["thresholds"]["3_skill_loading"]["status"], "not assessable")
+        self.assertEqual(rep["thresholds"]["4_router"]["status"], "not assessable")
+
+    def test_scripted_runs_are_never_a_result_for_these_thresholds_either(self):
+        rep = self.run_plan(["A", "C"], router=self.right_router(), meta={"model": "scripted-oracle", "router_top_k": 2})
+        for key in ("3_skill_loading", "4_router"):
+            self.assertEqual(rep["thresholds"][key]["status"], "not a result (scripted model)")
+
+    def test_condition_b_is_reported_with_its_wrong_skill_rate_and_no_threshold(self):
+        rep = self.run_plan(["A", "B"], b_script=lambda t: [Final("done")])
+        b = rep["conditions"]["B"]
+        self.assertEqual((b["wrong_skill"]["runs"], b["wrong_skill"]["wrong"], b["wrong_skill"]["rate"]), (84, 84, 1.0))
+        self.assertEqual(b["runs_loading_no_skill"], 84)
+        self.assertEqual(b["use_skill_calls_per_run"], 0.0)
+        self.assertNotIn("wrong_skill", rep["conditions"]["A"])
+        self.assertEqual(rep["thresholds"]["4_router"]["status"], "not assessable")        # B has no threshold
+
+    def test_a_b_run_that_loads_what_it_needs_has_no_wrong_skill_and_counts_its_loads(self):
+        rep = self.run_plan(["A", "B"])
+        b = rep["conditions"]["B"]
+        self.assertEqual(b["wrong_skill"]["wrong"], 0)
+        needed = sum(len(t["skill"]) for t in TASKS) / len(TASKS)
+        self.assertEqual(b["use_skill_calls_per_run"], round(needed, 4))
+
+    def test_the_router_time_is_reported_for_c_only(self):
+        rep = self.run_plan(["A", "C"], router=ByPrompt(lambda t: t["skill"], seconds=0.25))
+        self.assertEqual(rep["conditions"]["C"]["router_seconds"], {"median": 0.25, "p90": 0.25})
+        self.assertNotIn("router_seconds", rep["conditions"]["A"])
+
+
 class Report(Workspace):
     def test_nothing_is_concluded_until_the_whole_plan_has_run(self):
         plan, tasks = self.small_plan()
