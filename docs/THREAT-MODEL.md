@@ -30,8 +30,10 @@ Enforced by the runtime in code. Nothing the model says or what is in its contex
 | T0 | Read inside a granted folder, list, search, open a granted folder | runs without asking |
 | T1 | Create or change a file inside a granted folder | runs, but first copies the old version to the undo store; `helperboi undo` restores it |
 | T2 | Open an app or a URL | runs, unless the session is tainted (below) |
-| T3 | Delete, move many files, anything outside every granted folder, anything that runs a command or touches the network from a tool | always asks, and the question shows exactly what will happen |
+| T3 | Delete, move many files, anything that runs a command or touches the network from a tool | always asks, and the question shows exactly what will happen |
 | T4 | Shell commands, `eval`, running model-written code | not available. There is no such tool. |
+
+**Outside every granted folder: refused, not asked** (decided 2026-12-10, for M1). An ask needs a way to grant a folder for one session, which is its own screen, and a prompt that is easy to click through is the approval fatigue this document warns about. The other path rules (streams, device names, UNC, foreign and drive-relative paths) are never askable. A later "grant this folder for the session" prompt could turn the outside-folder refusal into a tier 3 ask.
 
 **Tainted session.** After the model has read content that came from outside the user's own typing (a file, a web page, a skill's text), any T1 or higher action that the content could have caused asks first, even if it would normally run. This is the rule that stops "summarize this file" turning into "and delete that one".
 

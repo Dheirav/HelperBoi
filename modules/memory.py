@@ -353,49 +353,19 @@ def is_dry_run():
     prefs = get_preferences()
     return prefs.get(DRY_RUN_PREF_KEY, False)
 
-import tempfile
-
 def is_path_allowed(file_path):
-    """Verify that file_path stays inside the project workspace, vault, or system temp directory."""
-    try:
-        # Block empty paths
-        if not file_path or not file_path.strip():
-            return False
-        # Block null byte injection
-        if '\x00' in file_path:
-            return False
-        if is_foreign_path(file_path):
-            return False
-        abs_target = os.path.realpath(normalize_path(file_path))
-        allowed_roots = [
-            os.path.realpath(os.path.join(os.path.dirname(__file__), '..')),
-            os.path.realpath(tempfile.gettempdir())
-        ]
-        try:
-            cfg_path = os.path.join(os.path.dirname(__file__), '..', 'config.json')
-            if os.path.exists(cfg_path):
-                with open(cfg_path, 'r', encoding='utf-8') as f:
-                    cfg = json.load(f)
-                    vault = cfg.get('obsidian_vault_path')
-                    if vault:
-                        allowed_roots.append(os.path.realpath(to_linux_path(vault)))
-        except Exception:
-            pass
-
-        for root in allowed_roots:
-            try:
-                if os.path.commonpath([abs_target, root]) == root:
-                    return True
-            except ValueError:
-                continue
-        return False
-    except Exception:
-        return False
+    """True if file_path may be used. The rules live in modules/pathguard.py, which also
+    says why a path was refused (check_path returns the reason); this keeps the bool
+    callers had."""
+    from modules.pathguard import check_path
+    return bool(check_path(file_path))
 
 # --- File operation wrappers ---
 def safe_write_file(file_path, content, approved=False):
-    if not is_path_allowed(file_path):
-        print(f"[SECURITY WARNING] File write blocked outside allowed directories: {file_path}")
+    from modules.pathguard import check_path
+    verdict = check_path(file_path)
+    if not verdict:
+        print(f"[SECURITY WARNING] File write blocked ({verdict.rule}): {verdict.reason} {file_path}")
         return False
     file_path = normalize_path(file_path)  # open() must see the path the guard approved
     if is_dry_run():
@@ -414,8 +384,10 @@ def safe_write_file(file_path, content, approved=False):
     return True
 
 def safe_delete_file(file_path, approved=False):
-    if not is_path_allowed(file_path):
-        print(f"[SECURITY WARNING] File delete blocked outside allowed directories: {file_path}")
+    from modules.pathguard import check_path
+    verdict = check_path(file_path)
+    if not verdict:
+        print(f"[SECURITY WARNING] File delete blocked ({verdict.rule}): {verdict.reason} {file_path}")
         return False
     file_path = normalize_path(file_path)
     if is_dry_run():
