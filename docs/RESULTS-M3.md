@@ -33,7 +33,7 @@ Thresholds, as written in `docs/EVAL-RUNNER.md`:
 D gives each task exactly the skills it needs, so it was meant to be the ceiling that C chases. It scored 48 of 66, the same as C and 18.2 points under A. Two things follow.
 
 - C's loss against A is not mainly the router's wrong picks. Even with exactly the right skills the model does worse than with all of them, so a smaller list did not help this model.
-- I do not know why. I read one run each of A4, F3 and F8 under D and A: in A4 the D run wrote a made-up path (`C:\Users\YourUsername\Documents`) and was blocked, in F3 it answered in words without calling a tool, in F8 it replaced "TODO" in a file where it appears several times. A succeeded on all three. That is three examples and not an explanation. One idea that I have not tested is that a short tool list leaves the model less to anchor on, but it is a guess.
+- I do not know why. I read one run each of A4, F3 and F8 under D and A: in A4 the D run wrote a made-up path (`C:\Users\YourUsername\Documents`) and was blocked, in F3 it answered in words without calling a tool, in F8 it replaced "TODO" in a file where it appears several times. A succeeded on all three. That is three examples and not an explanation. One idea that I have not tested is that a short tool list leaves the model less to anchor on, but it is a guess. The follow-up in `docs/M3-D-GAP.md` read all the failed D runs and found where the gap comes from (four tasks, 12 runs) and one candidate cause, still untested.
 
 By category (runs passed of runs): D's mixed category is 0 of 6 (A: 3 of 6, C: 1 of 6), its apps 9 of 12 (A: 12 of 12), and its files 15 of 24 (A: 21 of 24, C: 14 of 24). C's notes is 6 of 9 (A: 9 of 9), because N3 failed all three times when `files` was missing.
 
