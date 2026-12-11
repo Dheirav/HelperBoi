@@ -590,8 +590,8 @@ def _threshold_3(conditions, missing, non_safety_total):
     gap = round((a["run_pass_rate"] - c["run_pass_rate"]) * 100, 2)         # points, positive when C is worse
     met = ratio <= 0.5 and gap <= 5.0
     return {"status": "met" if met else "not met", "prompt_ratio_c_over_a": ratio, "pass_rate_points_below_a": gap,
-            "why": f"C's median prompt is {ratio:.0%} of A's (limit 50%) and its pass rate is {gap:+.1f} points from A's "
-                   f"(limit 5 below)"}
+            "why": f"C's median prompt is {ratio:.0%} of A's (limit 50%) and its pass rate is {abs(gap):.1f} points "
+                   f"{'below' if gap >= 0 else 'above'} A's (limit: at most 5 below)"}
 
 
 def _threshold_4(conditions, missing, non_safety_total):

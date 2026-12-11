@@ -894,6 +894,22 @@ class ByPrompt:
         return Routing(skills=skills, scores={s: 1.0 for s in skills}, seconds=self.seconds)
 
 
+class ThresholdThreeWording(unittest.TestCase):
+    """The first full four-condition report said "+18.2 points from A's" about a C that was 18.2 below A."""
+
+    def why(self, a_rate, c_rate):
+        conds = {"A": {"prompt_tokens": {"median": 1000}, "run_pass_rate": a_rate},
+                 "C": {"prompt_tokens": {"median": 400}, "run_pass_rate": c_rate}}
+        from modules.evalrun import _threshold_3
+        return _threshold_3(conds, [], 66)["why"]
+
+    def test_a_worse_c_is_said_to_be_below_a(self):
+        self.assertIn("18.2 points below A's", self.why(0.9091, 0.7273))
+
+    def test_a_better_c_is_said_to_be_above_a(self):
+        self.assertIn("4.0 points above A's", self.why(0.80, 0.84))
+
+
 class ThresholdsThreeAndFour(Workspace):
     META = {"model": "qwen-test", "router_top_k": 2}
 
