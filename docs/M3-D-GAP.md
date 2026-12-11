@@ -30,3 +30,24 @@ The first message is the request alone in every condition, so only the tool list
 ## What would settle it, and what it costs
 
 This needs a model, so it needs my own Ollama server again and an approval. A small diagnostic outside the scored set: run A4, F3 and M2 (3 runs each, 9 runs, about a minute) under D with the same tools plus one sentence in the `path` description that gives a relative example for every skill, and compare with the 0 of 9 here. If it turns D to near 9 of 9, the guess is right and the fix belongs in how paths are described to the model, which is a change to the tools and so to the evaluation, declared as a new version before any scored run. If it does not, the guess is wrong and I have eliminated the one hint I could find.
+
+## The diagnostic, run on 11 Dec 2026
+
+`tools/m3-probe/path_hint.py` ran A4, F3 and M2 three times each under D (the control) and under D with one sentence added to every `path` property. It ran on my own Ollama server (0.40.21, port 11500) with `qwen2.5:7b`, outside the scored set, and the records are in `eval/smoke/m3-path-hint-run1.json` and `eval/smoke/m3-path-hint-run2.json`. It ran twice: the first time with the sentence "...for example notes/plan.md or docs", and then again with a second sentence added because the first one names the very folders the tasks use and could be only saying where to look. The second sentence gives a path style and names none of the fixture's folders: "...written relative to them, for example reports/q3.txt or archive".
+
+| Variant | Runs passed of 9 (A4, F3, M2, 3 each) |
+|---|---|
+| Control, D as built | 0 of 9, and 0 of 9 again in the second session |
+| Example naming the fixture's folders | 9 of 9, and 8 of 9 in the second session |
+| Example naming none of them | 8 of 9 |
+
+The control scored the same 0 of 9 as the scored run, so the diagnostic reproduces the gap. A one-sentence path example brings the same three tasks to 8 or 9 of 9, and the neutral one does as well as the leaking one. So what the model was missing is not the location of the folders but what a path in this workspace looks like. The two failures (one hint run and one neutral run, both M2) are the model sending `search_text` with an empty `path`, which the tool refuses.
+
+What this shows, and how strong: it is 27 runs on three tasks with one model, so it is a clear direction and not a measured effect size. It supports the guess in the section above for A4, F3 and M2. It says nothing about F8 (not tested), and it does not say that the example in `create_note` is the only thing that helps A.
+
+What it means:
+
+- A's 90.9 percent includes the help of one stray example in a notes tool, so condition A is not "all tools and nothing else". D was being charged for missing it, which explains its gap. C lost the same number of runs but for mixed reasons (most of its misses are the `files` skill, which the router did not keep), so the example may explain part of C's gap and I have not separated the two. Either way threshold 3 was judged against an A that had the example.
+- The honest fix is in the tools and not in the router: say in every `path` parameter what a path looks like. That changes what every condition is shown, so it is a new version of the evaluation (together with anything else I decide to change, such as the handling of M1), declared and frozen before any scored run. Nothing in the frozen version 2 or in the saved runs is edited.
+- Until then, the numbers in `docs/RESULTS-M3.md` stand as measured, with this reading attached: thresholds 3 and 4 not met for C, and C's real problem split into a router that misses `files` and a tool description that leaves a path undefined.
+
