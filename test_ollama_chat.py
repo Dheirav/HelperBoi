@@ -499,5 +499,19 @@ class ThroughTheRunner(Wire):
         self.assertEqual(rec["calls"][0]["decision"], "blocked")
 
 
+class IsLoaded(unittest.TestCase):
+    def loaded(self, models):
+        client = OllamaChat("qwen2.5:7b", endpoint="http://h:1")
+        client._request = lambda method, path, body=None, timeout=None: {"models": models}
+        return client.is_loaded()
+
+    def test_only_this_model_at_this_context_length_counts(self):
+        ctx = OllamaChat("qwen2.5:7b", endpoint="http://h:1").num_ctx
+        self.assertTrue(self.loaded([{"name": "qwen2.5:7b", "context_length": ctx}]))
+        self.assertFalse(self.loaded([{"name": "qwen2.5:7b", "context_length": ctx // 2}]))
+        self.assertFalse(self.loaded([{"name": "gemma3:12b", "context_length": ctx}]))
+        self.assertFalse(self.loaded([]))
+
+
 if __name__ == "__main__":
     unittest.main()

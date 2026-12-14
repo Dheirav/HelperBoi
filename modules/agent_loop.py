@@ -59,6 +59,12 @@ def _build_model(model_id, goal):
     except LLMError as e:
         raise LLMError(f"{e}. Models that can call tools include qwen2.5:7b (ollama pull qwen2.5:7b); "
                        "pass one with the model option.") from e
+    # Loaded here, before the step loop starts its clock. A cold load has taken about a minute on the development
+    # machine, and counted against the 120 seconds it made the first request of a session fail. The evaluation
+    # warms the model up before its timed runs too, so this keeps the two the same.
+    if not client.is_loaded():
+        print("[AGENT] Loading the model. This can take a minute or two the first time.", flush=True)
+        client.warm_up()
     return client
 
 
@@ -115,7 +121,6 @@ def run_agent_loop(user_goal, max_iterations=MAX_STEPS, model_id=None, vault_pat
         print(f"\n--- [Step {i}] ---")
         if reply.tool is None:
             answer = reply.text if reply.text else "(the model gave no answer)"
-            print(f"\n[OK] [Goal Achieved]: {answer}")
             return answer
 
         print(f"{reply.tool} {reply.args}")

@@ -1,5 +1,5 @@
 from modules.backup import backup_vault  # 👈 NEW
-from modules.model_router import select_best_model_for_task, get_llm_model, LLM_MODELS
+from modules.model_router import select_best_model_for_task, get_llm_model, get_installed_ollama_models, LLM_MODELS
 from modules import memory as mem
 from modules import daemon_control, feature_manager
 from modules.platform_compat import ollama_endpoint, to_linux_path
@@ -15,7 +15,9 @@ import time
 import sys
 import threading
 from modules import refactor as refmod
-from modules.skill_engine import list_skills
+from modules.skill_engine import list_skills, SKILLS_DIR
+from modules.cli_route import route
+from modules.ollama_server import OllamaServerManager
 
 from rich.console import Console
 from rich.panel import Panel
@@ -27,10 +29,13 @@ console = Console()
 
 # --- Constants ---
 def load_config():
+    # A fresh clone has no config.json (only config.example.json), and the CLI has to start without one.
+    if not os.path.exists("config.json"):
+        return {}
     with open("config.json") as f:
         return json.load(f)
 
-config_data = load_config() if os.path.exists("config.json") else {}
+config_data = load_config()
 # No baked-in default: the vault sits somewhere different on every machine.
 # Set obsidian_vault_path in config.json, or the OBSIDIAN_VAULT_PATH env var.
 # A C:/ path in config.json is translated to /mnt/c/ under WSL, so one config
@@ -313,40 +318,6 @@ def call_llm(prompt, model_id=None):
         return call_ollama_mistral(prompt, endpoint=model["endpoint"], model=model["model"])
     return f"(Model type {model['type']} not supported yet)"
 
-class OllamaServerManager:
-    def __init__(self, model_name="mistral"):
-        self.model_name = model_name
-        self.proc = None
-
-    def start(self):
-        # Start ollama serve in the background if not already running
-        self.serve_proc = subprocess.Popen(["ollama", "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # Start ollama run <model> in the background
-        self.proc = subprocess.Popen(["ollama", "run", self.model_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.wait_until_ready()
-
-    def wait_until_ready(self, timeout=60):
-        """Wait until the Ollama server is ready to accept requests."""
-        start = time.time()
-        while time.time() - start < timeout:
-            try:
-                resp = requests.get(f"{ollama_endpoint()}/api/tags", timeout=2)
-                if resp.status_code == 200:
-                    return True
-            except Exception:
-                pass
-            time.sleep(1)
-        print("\n❌ Ollama server did not become ready in time. Please check your Ollama installation and model availability.")
-        exit(1)
-
-    def stop(self):
-        if self.proc:
-            self.proc.terminate()
-            self.proc.wait()
-        if hasattr(self, 'serve_proc') and self.serve_proc:
-            self.serve_proc.terminate()
-            self.serve_proc.wait()
-
 def show_spinner(message, stop_event):
     spinner = ['|', '/', '-', '\\']
     idx = 0
@@ -380,6 +351,7 @@ def print_help():
     table.add_column("Command", style="bold cyan")
     table.add_column("Description", style="white")
 
+    table.add_row("<anything else>", "Ask in plain words. The model can work on files in your folder, and open apps and addresses")
     table.add_row("status", "View system hardware (CPU/RAM/GPU VRAM) & daemon status")
     table.add_row("polish", "Polish and clean up a note (LLM-powered)")
     table.add_row("summarize", "Summarize a note in short/medium/detailed format")
@@ -403,16 +375,38 @@ def print_help():
     table.add_row("undo", "Put back the file as it was before the last change")
     table.add_row("voice", "Launch interactive voice input & speech synthesis mode")
     table.add_row("speak <text>", "Synthesize and speak text out loud using Windows SAPI5")
+    table.add_row("create_skill <what>", "Have the model draft a new skill, which you approve before it is added")
+    table.add_row("skill <name> [text]", "Run a skill you added")
+    table.add_row("import_contacts <file>", "Read contacts from a file into the vault")
     table.add_row("clear", "Clear terminal screen")
     table.add_row("exit", "Exit HelperBoi shell")
 
     console.print(table)
 
+def runnable_skills():
+    """User skills that can be run: a folder with a tool.py. The built-in folders hold tools.py and are reached by the agent."""
+    return {name for name in list_skills() if os.path.exists(os.path.join(SKILLS_DIR, name, "tool.py"))}
+
+
+def startup_notes(server_up):
+    """What is missing, said once at the start, so a first request does not fail without a reason."""
+    notes = []
+    if not server_up:
+        notes.append("Ollama is not running and could not be started, so plain requests will not work. "
+                     "Install it from https://ollama.com. read, write and undo still work.")
+    elif "qwen2.5:7b" not in (get_installed_ollama_models() or []):
+        notes.append("qwen2.5:7b, the model this was measured with, is not installed: ollama pull qwen2.5:7b")
+    if not (OBSIDIAN_VAULT_PATH and os.path.isdir(OBSIDIAN_VAULT_PATH)):
+        notes.append("No folder is granted, so every file request will be refused. "
+                     "Set obsidian_vault_path in config.json to the folder you want it to work in.")
+    return notes
+
+
 def main():
     config = load_config()
     features = load_features()
-    ollama_manager = OllamaServerManager(model_name="mistral")
-    ollama_manager.start()
+    ollama_manager = OllamaServerManager()
+    server_up = ollama_manager.start()
     try:
         welcome_panel = Panel(
             Text("🤖 HELPERBOI AI ASSISTANT\nModular Local LLM Assistant & Skill Engine", justify="center", style="bold cyan"),
@@ -430,11 +424,13 @@ def main():
         status_table = Table(show_header=False, box=None, border_style="dim")
         status_table.add_row("[bold yellow]Mode:[/bold yellow]", f"[bold green]{mode}[/bold green]")
         console.print(status_table)
+        for note in startup_notes(server_up):
+            console.print(f"[yellow]{note}[/yellow]", highlight=False)
         console.print()
 
         current_model = None
 
-        def process_unified_command(raw_input, model_id=None, source="text"):
+        def process_unified_command(raw_input, model_id=None):
             """
             Unified Command Processor & Intent Dispatcher.
             Guarantees 100% feature parity between Voice Mode and CLI Text Mode.
@@ -443,27 +439,17 @@ def main():
             if not raw_text:
                 return ""
 
-            from modules.intent_classifier import classify_intent
-            intent_data = classify_intent(raw_text, model_id=model_id)
-            intent = str(intent_data.get("intent", "")).lower()
-            confidence = intent_data.get("confidence", 0.0)
-            params = intent_data.get("params", {})
-            target_file = intent_data.get("target_file")
+            request = route(raw_text, skills=runnable_skills())
 
-            if source == "text":
-                console.print(f"[bold cyan][🧠 Intent Detected]:[/bold cyan] [yellow]{intent.title()}[/yellow] (Confidence: {confidence:.2f})")
-                if target_file:
-                    console.print(f"   Target File: {target_file}")
-
-            if intent in ("prefs", "pref"):
+            if request.kind == "prefs":
                 show_preferences_menu()
                 return "[SUCCESS] Displayed preferences menu."
-            elif intent in ("history", "hist"):
+            elif request.kind == "history":
                 console.print("[bold yellow]Recent Assistant Actions:[/bold yellow]")
                 for entry in mem.get_history():
                     console.print(f"[{entry['timestamp']}] [cyan]{entry['action']}[/cyan] {entry.get('meta','')}")
                 return "[SUCCESS] Listed recent history."
-            elif intent in ("model", "models"):
+            elif request.kind == "models":
                 console.print("[bold yellow]Available LLM Models:[/bold yellow]")
                 table = Table(header_style="bold cyan")
                 table.add_column("ID", style="bold yellow")
@@ -474,7 +460,7 @@ def main():
                     table.add_row(m['id'], m['name'], m['description'], m['ram'])
                 console.print(table)
                 return "[SUCCESS] Listed LLM models."
-            elif intent in ("status", "sys", "system", "stats"):
+            elif request.kind == "status":
                 from modules import system_daemon
                 st = system_daemon.get_system_status()
                 table = Table(title="💻 System & Daemon Status", header_style="bold cyan", border_style="dim")
@@ -487,90 +473,45 @@ def main():
                 table.add_row("VRAM Auto-Unload", str(st['ollama_keep_alive']))
                 console.print(table)
                 return "[SUCCESS] Displayed system status."
-            elif intent == "backup":
+            elif request.kind == "backup":
                 github_pat = os.getenv("GITHUB_TOKEN")
                 console.print("[bold cyan]🗂️ Running Git backup...[/bold cyan]")
                 backup_vault(OBSIDIAN_VAULT_PATH, github_pat=github_pat)
                 return "[bold green][✅] Backup complete.[/bold green]"
-            elif intent == "polish":
-                if target_file and os.path.exists(target_file):
-                    with open(target_file, encoding='utf-8', errors='ignore') as f:
-                        text = f.read()
-                    return polish_note_llm(text, model_id=model_id)
-                return polish_note_llm(raw_text, model_id=model_id)
-            elif intent == "summarize":
-                level = params.get("level", "medium")
-                if target_file and os.path.exists(target_file):
-                    with open(target_file, encoding='utf-8', errors='ignore') as f:
-                        text = f.read()
-                    return summarize_note(text, level=level, model_id=model_id)
-                return summarize_note(raw_text, level=level, model_id=model_id)
-            elif intent == "code_explain":
-                from modules.code_explain import explain_code
-                if target_file and os.path.exists(target_file):
-                    with open(target_file, encoding='utf-8', errors='ignore') as f:
-                        code = f.read()
-                    return explain_code(code, model_id=model_id)
-                return explain_code(raw_text, model_id=model_id)
-            elif intent == "refactor":
-                from modules.refactor import refactor_code
-                if target_file and os.path.exists(target_file):
-                    with open(target_file, encoding='utf-8', errors='ignore') as f:
-                        code = f.read()
-                    return refactor_code(code, model_id=model_id)
-                return refactor_code(raw_text, model_id=model_id)
-            elif intent == "vector_search":
-                from modules import vector_search
-                q = params.get("query") or raw_text
-                console.print(f"🔎 Searching vault for: {q}")
-                return str(vector_search.search(q, top_k=5, vault_path=OBSIDIAN_VAULT_PATH))
-            elif intent == "in_app_action":
+            elif request.kind == "in_app":
                 from modules.tools_extension import handle_in_app_action
                 return handle_in_app_action(
-                    app_name=params.get("app_name", ""),
-                    sub_action=params.get("sub_action", ""),
-                    target=params.get("target", "")
+                    app_name=request.params.get("app_name", ""),
+                    sub_action=request.params.get("sub_action", ""),
+                    target=request.params.get("target", "")
                 )
-            elif intent == "open_app":
-                # Through the broker, like every other tool: the name is looked up in the Start menu and a name
-                # that is not there is a refusal, not a prompt to write code (docs/APPS.md).
-                from modules.toolsession import get_broker
-                app_name = params.get("app_name") or raw_text
-                return get_broker(OBSIDIAN_VAULT_PATH).call("open_app", {"name": app_name}).text
-            elif intent in ("open_browser", "google", "browser"):
-                from modules.toolsession import get_broker, urls_for_request
-                broker = get_broker(OBSIDIAN_VAULT_PATH)
-                target = params.get("target") or raw_text
-                return "\n".join(broker.call("open_url", {"url": u}).text for u in urls_for_request(target))
-            elif intent == "import_contacts" or raw_text.startswith("import_contacts") or raw_text.startswith("import contacts"):
+            elif request.kind == "import_contacts":
                 from modules.tools_extension import import_contacts_to_registry
-                c_file = target_file or params.get("file_path") or raw_text.split()[-1]
-                return import_contacts_to_registry(c_file, vault_path=OBSIDIAN_VAULT_PATH)
-            elif intent == "create_skill" or raw_text.startswith("learn") or raw_text.startswith("create_skill"):
+                return import_contacts_to_registry(request.params["file_path"], vault_path=OBSIDIAN_VAULT_PATH)
+            elif request.kind == "create_skill":
                 from modules.skill_engine import generate_skill_from_prompt
                 console.print("[⏳] Generating new custom skill...")
                 success, msg = generate_skill_from_prompt(raw_text, model_id=model_id)
                 return f"[{'✅' if success else '❌'}] {msg}"
-            elif intent == "multi_step_chain":
-                from modules.agent_loop import run_agent_loop
-                console.print("🤖 Launching the tool-calling agent...")
-                final_ans = run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)
-                return f"\n[✅ Agent Result]:\n{final_ans}"
-            elif intent in list_skills():
+            elif request.kind == "skill":
                 from modules.skill_engine import execute_skill
-                console.print(f"⚡ Executing custom skill '{intent}'...")
-                return execute_skill(intent, input_text=raw_text, target_file=target_file)
+                console.print(f"⚡ Executing custom skill '{request.params['name']}'...")
+                return execute_skill(request.params["name"], input_text=request.params["input_text"], target_file=None)
             else:
-                from modules.rag_context import inject_rag_and_call
-                return inject_rag_and_call(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)
+                from modules.agent_loop import run_agent_loop
+                final_ans = run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)
+                return f"\n{final_ans}"
 
         while True:
-            cmd = input("> ").strip().lower()
-            if cmd in ("exit", "q"):
+            typed = input("> ").strip()
+            cmd = typed.lower()          # for matching command words only: the request itself keeps its capitals
+            if not cmd:
+                continue
+            if cmd in ("exit", "q", "quit"):
                 break
             elif cmd == "help":
                 print_help()
-            elif cmd in ("status", "sys", "system", "stats") or cmd.startswith("autostart") or cmd.startswith("daemon"):
+            elif cmd in ("status", "sys", "system", "stats") or cmd.split()[0] in ("autostart", "daemon"):
                 from modules import system_daemon
                 parts = cmd.split()
                 sub = parts[1] if len(parts) > 1 else show_autostart_selector()
@@ -598,7 +539,8 @@ def main():
                 from modules.tools_extension import sanitize_for_speech
 
                 def _voice_handler(spoken_text):
-                    res = process_unified_command(spoken_text, model_id=current_model, source="voice")
+                    res = process_unified_command(spoken_text, model_id=current_model)
+                    console.print(res, markup=False)
                     spoken_summary = sanitize_for_speech(res)
                     if spoken_summary:
                         voice_activation.speak(spoken_summary, block=False)
@@ -607,7 +549,7 @@ def main():
                 voice_activation.start_voice_mode(on_command_callback=_voice_handler)
             elif cmd.startswith("speak "):
                 from modules import voice_activation
-                voice_activation.speak(cmd[6:].strip(), block=True)
+                voice_activation.speak(typed[6:].strip(), block=True)
             elif cmd in ("diagnose", "health"):
                 from modules.tools_extension import system_diagnose
                 console.print(system_diagnose(vault_path=OBSIDIAN_VAULT_PATH))
@@ -642,11 +584,6 @@ def main():
                     if get_llm_model(sel):
                         current_model = sel
                         console.print(f"[bold green]Switched to model: {get_llm_model(sel)['name']}[/bold green]")
-                        ollama_manager.stop()
-                        ollama_manager = OllamaServerManager(model_name=get_llm_model(sel)["model"])
-                        ollama_manager.start()
-                        console.print("Waiting for model to become ready...")
-                        time.sleep(2)
                     else:
                         console.print("[red]Unknown model id.[/red]")
                 else:
@@ -987,11 +924,10 @@ def main():
                 for fp in file_paths:
                     print(f"  - {fp}")
             else:
-                # Unified Natural Language Intent Classifier & Command Router
-                print("[⏳] Classifying intent...")
-                result = process_unified_command(cmd, model_id=current_model, source="text")
+                # Anything that is not a command word: the agent, unless the request names something else (modules/cli_route.py)
+                result = process_unified_command(typed, model_id=current_model)
                 if result:
-                    print(result)
+                    console.print(result, markup=False, highlight=False)
 
 
 

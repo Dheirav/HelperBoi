@@ -235,12 +235,49 @@ class ChoosingTheModel(unittest.TestCase):
             def ensure_ready(self):
                 return {}
 
+            def is_loaded(self):
+                return True
+
             def reply(self, history, tools):
                 return ChatReply(text="hello")
         with mock.patch.object(agent_loop, "OllamaChat", Fake), \
                 mock.patch.object(agent_loop, "choose_model", return_value={"model": "qwen2.5:7b", "endpoint": "http://h:1"}):
             self.assertEqual(agent_loop.run_agent_loop("hi", broker=mock.MagicMock(registry=mock.MagicMock(export_schemas=lambda: []))), "hello")
         self.assertEqual(built["args"], ("qwen2.5:7b", "http://h:1"))
+
+
+class ColdStart(unittest.TestCase):
+    def run_with(self, loaded):
+        """A clock that only moves when the model is loaded, by far more than the time limit."""
+        now, warmed = [0.0], []
+
+        class Fake(agent_loop.OllamaChat):
+            def __init__(self, model, endpoint=None, **kw):
+                self.model = model
+
+            def ensure_ready(self):
+                return {}
+
+            def is_loaded(self):
+                return loaded
+
+            def warm_up(self):
+                warmed.append(True)
+                now[0] += 500
+
+            def reply(self, history, tools):
+                return ChatReply(text="hello")
+
+        broker = mock.MagicMock(registry=mock.MagicMock(export_schemas=lambda: []))
+        with mock.patch.object(agent_loop, "OllamaChat", Fake), \
+                mock.patch.object(agent_loop, "choose_model", return_value={"model": "m", "endpoint": "http://h:1"}):
+            return agent_loop.run_agent_loop("hi", broker=broker, clock=lambda: now[0]), warmed
+
+    def test_loading_the_model_does_not_count_against_the_time_limit(self):
+        self.assertEqual(self.run_with(loaded=False), ("hello", [True]))
+
+    def test_a_model_already_in_memory_is_not_warmed_again(self):
+        self.assertEqual(self.run_with(loaded=True), ("hello", []))
 
 
 class WhatIsGone(unittest.TestCase):

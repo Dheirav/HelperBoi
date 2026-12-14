@@ -251,8 +251,12 @@ class TheOldFunctionsAreGone(unittest.TestCase):
             text = f.read()
         for needle in ("tools_extension import open_app", "tools_extension import open_browser", "CAPABILITY_GAP"):
             self.assertNotIn(needle, text)
-        self.assertIn('.call("open_app"', text)
-        self.assertIn('.call("open_url"', text)
+        # The CLI does not open anything itself any more: these requests reach the agent (modules/cli_route.py),
+        # whose only way to open is the broker's two tools.
+        with tempfile.TemporaryDirectory() as d:
+            names = [t["function"]["name"] for t in build_broker(d, [d], data_dir=d).registry.export_schemas()]
+        self.assertIn("open_app", names)
+        self.assertIn("open_url", names)
         with open(os.path.join(root, "modules", "tools_extension.py"), encoding="utf-8") as f:
             self.assertNotIn("shell=IS_WINDOWS", f.read())
 

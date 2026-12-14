@@ -191,6 +191,14 @@ class OllamaChat:
         return {"ollama_version": version, "model_digest": entry.get("digest"),
                 "quantization": (entry.get("details") or {}).get("quantization_level"), "capabilities": caps}
 
+    def is_loaded(self):
+        """Whether the server has this model in memory, with the context length the calls will ask for. A different
+        length means another load, so it counts as not loaded."""
+        for m in self._request("GET", "/api/ps", timeout=15).get("models") or []:
+            if self.model in (m.get("name"), m.get("model")):
+                return m.get("context_length") in (None, self.num_ctx)
+        return False
+
     def warm_up(self):
         """An unscored call that loads the model, with the same options as every scored call. Returns how long it
         took, kept apart from the task timings as the protocol says, and what the server actually loaded."""
