@@ -37,6 +37,21 @@ class RegistryError(ValueError):
     """A tool declaration that must not be registered."""
 
 
+# What every tool says about a path parameter. The evaluation gives the model no system prompt, so this sentence is
+# the only place it learns that a path here is short and relative. In version 2 the one example of that sat in
+# `create_note`, so condition A saw it and D did not, and the model without it wrote invented paths such as
+# C:\Users\YourUsername\Documents (docs/M3-D-GAP.md). The example names none of the fixture's folders on
+# purpose, so it shows what a path looks like and not where the files are. Changing this text changes what every
+# condition is shown, so it is a change of evaluation version (docs/EVAL-V3.md).
+PATH_DESCRIPTION = ("A folder or file inside the granted folders, written relative to them, "
+                    "for example reports/q3.txt or archive.")
+
+
+def path_schema():
+    """The schema of one path argument, a fresh dict each time so no tool can change another's."""
+    return {"type": "string", "minLength": 1, "maxLength": 1024, "description": PATH_DESCRIPTION}
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str

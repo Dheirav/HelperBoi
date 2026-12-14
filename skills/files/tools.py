@@ -9,7 +9,7 @@ named, not every entry inside it.
 
 import os
 
-from modules.toolreg import Tool
+from modules.toolreg import Tool, path_schema
 
 MAX_READ = 8000
 MAX_MATCHES = 50
@@ -35,7 +35,7 @@ def _obj(**props):
     return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
 
 
-_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
+_PATH = path_schema()
 
 
 def _is_binary(path):

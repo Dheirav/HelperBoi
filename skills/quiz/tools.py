@@ -19,7 +19,7 @@ import json
 import os
 import re
 
-from modules.toolreg import Tool
+from modules.toolreg import Tool, path_schema
 
 MAX_QUESTIONS = 10
 DEFAULT_QUESTIONS = 3
@@ -183,7 +183,7 @@ def _read_note(path, show):
     return raw.decode("utf-8", errors="replace")
 
 
-_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
+_PATH = path_schema()
 
 
 def tools(workdir):

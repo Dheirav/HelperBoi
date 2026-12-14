@@ -26,7 +26,7 @@ from collections import namedtuple
 from urllib.parse import urlsplit
 
 from modules.platform_compat import IS_WINDOWS, open_target
-from modules.toolreg import Tool
+from modules.toolreg import Tool, path_schema
 
 AppEntry = namedtuple("AppEntry", "name appid")
 
@@ -302,7 +302,7 @@ def default_launcher(kind, target):
 
 _NAME = {"type": "string", "minLength": 1, "maxLength": 200}
 _URL = {"type": "string", "minLength": 1, "maxLength": 4000}
-_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
+_PATH = path_schema()
 
 
 def _obj(**props):

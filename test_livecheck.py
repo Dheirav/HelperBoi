@@ -1,6 +1,7 @@
 """The live-check helper (modules/livecheck.py), with scripted models: that it runs each prompt under each
 condition through run_task, gives the router only to C, and condenses and summarises what it saw."""
 import json
+import os
 import unittest
 
 from modules.evalrun import Final, ScriptedModel, ToolCall
@@ -37,7 +38,9 @@ class Prompts(unittest.TestCase):
         self.assertTrue(all(set(p["skills"]) <= {"files", "apps", "notes", "quiz"} for p in prompts))
         taken = set()
         for name in ("tasks.json", "tasks.v2.json"):
-            with open(PROMPTS.replace("smoke/m3-live-prompts.json", name), encoding="utf-8") as f:
+            # Built from the folder, not by replacing text in the path: on Windows the
+            # separators are backslashes, so a text replace silently opened the prompts file.
+            with open(os.path.join(os.path.dirname(os.path.dirname(PROMPTS)), name), encoding="utf-8") as f:
                 taken |= {t["prompt"].strip().lower() for t in json.load(f)["tasks"]}
         self.assertEqual([p["id"] for p in prompts if p["prompt"].strip().lower() in taken], [])
 

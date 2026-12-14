@@ -14,7 +14,7 @@ to approve a call that cannot run.
 import os
 import re
 
-from modules.toolreg import Tool
+from modules.toolreg import Tool, path_schema
 
 MAX_NAME = 120
 # Characters Windows refuses in a file name. The path guard judges where a path points, not whether the last
@@ -24,7 +24,7 @@ _BAD_NAME_CHARS = re.compile(r'[<>:"|?*\x00-\x1f]')
 # not a tag there, so it is refused here.
 _TAG = re.compile(r"^[A-Za-z0-9_/-]{1,50}$")
 
-_PATH = {"type": "string", "minLength": 1, "maxLength": 1024}
+_PATH = path_schema()
 
 
 def _is_note(path):
