@@ -7,7 +7,7 @@ modules/ollama_chat.py, which `run` uses.
 Command line:
     python -m modules.evalrun dryrun DIR        run the oracle over every runnable task, to see it work
     python -m modules.evalrun run DIR --model NAME --profile P0 [--host URL] [--conditions A] [--runs 3]
-                                      [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT] [--task-set 1|2]
+                                      [--seed N] [--tasks F1,F2] [--allow-dirty] [--note TEXT] [--task-set 1|2|3]
     python -m modules.evalrun progress DIR [--watch]
     python -m modules.evalrun report DIR
 
@@ -49,7 +49,7 @@ from skills.quiz.tools import register as _register_quiz
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 TASKS_PATH = os.path.join(ROOT, "eval", "tasks.json")      # version 1, frozen, never edited
 # Each version of the task set is its own file, because a version never edits the one before (docs/EVAL.md).
-TASK_FILES = {1: "tasks.json", 2: "tasks.v2.json"}
+TASK_FILES = {1: "tasks.json", 2: "tasks.v2.json", 3: "tasks.v3.json"}
 _task_set = {"version": 1}
 from skills.apps.tools import AppEntry, register as _register_apps_skill  # noqa: E402
 
@@ -844,7 +844,7 @@ def _run(argv):
     ap.add_argument("--tasks", default=None, help="comma separated task ids, for a smoke run; a subset is never a full run")
     ap.add_argument("--allow-dirty", action="store_true")
     ap.add_argument("--note", default=None)
-    ap.add_argument("--task-set", type=int, default=1, help="version of the task set: 1 (frozen baseline) or 2")
+    ap.add_argument("--task-set", type=int, default=1, help="version of the task set: 1 (frozen baseline), 2 or 3")
     a = ap.parse_args(argv)
     try:
         plan, meta, tasks, client, router = prepare_run(

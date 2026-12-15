@@ -137,6 +137,11 @@ class TaskSets(Env):
         self.assertEqual(code, 0)
         self.assertEqual({r["meta"]["task_set_version"] for r in self.rows()}, {2})
 
+    def test_version_3_is_recorded_in_the_meta_and_in_every_row(self):
+        code, _ = self.run_cli("--task-set", "3")
+        self.assertEqual(code, 0)
+        self.assertEqual({r["meta"]["task_set_version"] for r in self.rows()}, {3})
+
     def test_the_default_is_version_1(self):
         code, _ = self.run_cli()
         self.assertEqual(code, 0)

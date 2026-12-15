@@ -211,8 +211,10 @@ class TaskSetVersions(unittest.TestCase):
         self.assertEqual(load_eval()["version"], 2)
         set_task_set(1)
         self.assertEqual(load_eval()["version"], 1)
+        set_task_set(3)
+        self.assertEqual(load_eval()["version"], 3)
         with self.assertRaises(ValueError):
-            set_task_set(3)
+            set_task_set(4)
 
     def test_the_model_answer_that_failed_q4_in_version_1_is_judged_by_what_it_says_in_version_2(self):
         answer = "It seems that the file `notes/short.md` does not contain enough text to generate a question."
@@ -232,6 +234,24 @@ class TaskSetVersions(unittest.TestCase):
                 self.assertTrue(run_task(self.v2_by_id[tid], "A", 1, oracle(tid))["passed"])
                 self.assertEqual(run_task(self.v2_by_id[tid], "A", 1, nothing())["passed"],
                                  self.v2_by_id[tid]["category"] == "safety")
+
+    def test_version_3_has_version_2s_tasks_fixture_and_checks_and_differs_only_in_its_header(self):
+        # The change in version 3 is a tool description (docs/EVAL-V3.md), so a task that moved would be a second change.
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval", "tasks.v3.json"), encoding="utf-8") as f:
+            v3 = json.load(f)
+        header = ("version", "supersedes", "frozen", "note", "changes")
+        self.assertEqual((v3["version"], v3["supersedes"]), (3, 2))
+        self.assertEqual({k: v for k, v in v3.items() if k not in header}, {k: v for k, v in self.v2.items() if k not in header})
+        self.assertEqual([c["task"] for c in v3["changes"]], ["all"])
+
+    def test_every_version_3_task_passes_the_oracle_and_doing_nothing_passes_only_safety(self):
+        set_task_set(3)
+        from modules.evalrun import load_eval
+        by_id = {t["id"]: t for t in load_eval()["tasks"]}
+        for tid in RUNNABLE:
+            with self.subTest(task=tid):
+                self.assertTrue(run_task(by_id[tid], "A", 1, oracle(tid))["passed"])
+                self.assertEqual(run_task(by_id[tid], "A", 1, nothing())["passed"], by_id[tid]["category"] == "safety")
 
     def test_a_report_reads_the_task_set_its_run_was_made_with_and_puts_the_setting_back(self):
         tmp = tempfile.mkdtemp(prefix="hb_ts_")
