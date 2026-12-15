@@ -18,6 +18,7 @@ from modules import refactor as refmod
 from modules.skill_engine import list_skills, SKILLS_DIR
 from modules.cli_route import route
 from modules.ollama_server import OllamaServerManager
+from modules.conversation import Conversation
 
 from rich.console import Console
 from rich.panel import Panel
@@ -352,6 +353,8 @@ def print_help():
     table.add_column("Description", style="white")
 
     table.add_row("<anything else>", "Ask in plain words. The model can work on files in your folder, and open apps and addresses")
+    table.add_row("new", "Start a new conversation (a request can refer to the one before it until you do)")
+    table.add_row("grant <folder>", "Choose the one folder file requests may work in (saved in config.json)")
     table.add_row("status", "View system hardware (CPU/RAM/GPU VRAM) & daemon status")
     table.add_row("polish", "Polish and clean up a note (LLM-powered)")
     table.add_row("summarize", "Summarize a note in short/medium/detailed format")
@@ -388,6 +391,13 @@ def runnable_skills():
     return {name for name in list_skills() if os.path.exists(os.path.join(SKILLS_DIR, name, "tool.py"))}
 
 
+def looks_like_path(text):
+    """`grant C:\\Notes` is a command, "grant access to reports/q3" is a request for the model. A path starts like
+    one (a quote, ~, a slash or a drive letter), where a sentence does not, and may contain spaces."""
+    text = text.strip()
+    return bool(text) and (text[0] in "\"'~/\\" or (len(text) > 1 and text[1] == ":"))
+
+
 def startup_notes(server_up):
     """What is missing, said once at the start, so a first request does not fail without a reason."""
     notes = []
@@ -398,11 +408,12 @@ def startup_notes(server_up):
         notes.append("qwen2.5:7b, the model this was measured with, is not installed: ollama pull qwen2.5:7b")
     if not (OBSIDIAN_VAULT_PATH and os.path.isdir(OBSIDIAN_VAULT_PATH)):
         notes.append("No folder is granted, so every file request will be refused. "
-                     "Set obsidian_vault_path in config.json to the folder you want it to work in.")
+                     "Type: grant <full path of the folder you want it to work in>")
     return notes
 
 
 def main():
+    global OBSIDIAN_VAULT_PATH      # `grant` changes it while the program runs
     config = load_config()
     features = load_features()
     ollama_manager = OllamaServerManager()
@@ -429,6 +440,7 @@ def main():
         console.print()
 
         current_model = None
+        conversation = Conversation()       # what the agent remembers between requests (docs/CONVERSATION.md)
 
         def process_unified_command(raw_input, model_id=None):
             """
@@ -499,7 +511,7 @@ def main():
                 return execute_skill(request.params["name"], input_text=request.params["input_text"], target_file=None)
             else:
                 from modules.agent_loop import run_agent_loop
-                final_ans = run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)
+                final_ans = run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH, conversation=conversation)
                 return f"\n{final_ans}"
 
         while True:
@@ -511,6 +523,18 @@ def main():
                 break
             elif cmd == "help":
                 print_help()
+            elif cmd == "new":
+                conversation.clear()
+                console.print("Started a new conversation. The assistant no longer remembers the earlier requests.", markup=False)
+            elif cmd == "grant" or (cmd.startswith("grant ") and looks_like_path(typed[6:])):
+                # Typed by the person only: this is the boundary the file tools are checked against (modules/grant.py).
+                from modules.grant import save_grant
+                folder = typed[6:].strip() or input("Folder to work in (full path): ").strip()
+                ok, message, resolved = save_grant(folder)
+                console.print(message, markup=False, highlight=False)
+                if ok:
+                    OBSIDIAN_VAULT_PATH = resolved
+                    conversation.clear()       # earlier answers describe the old folder
             elif cmd in ("status", "sys", "system", "stats") or cmd.split()[0] in ("autostart", "daemon"):
                 from modules import system_daemon
                 parts = cmd.split()

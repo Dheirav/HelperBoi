@@ -103,7 +103,7 @@ class Cli(unittest.TestCase):
     def test_a_typed_sentence_reaches_the_agent_with_its_capitals(self):
         typed = "Create notes/Ideas.md containing the text: Ship The Wizard"
         out, agent = self.run_cli(typed)
-        agent.assert_called_once_with(typed, model_id=None, vault_path=self.vault)
+        agent.assert_called_once_with(typed, model_id=None, vault_path=self.vault, conversation=mock.ANY)
         self.assertEqual(out.count("THE-ANSWER"), 1)
 
     def test_an_answer_with_square_brackets_is_printed_as_it_is(self):

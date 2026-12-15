@@ -288,7 +288,7 @@ class WhatIsGone(unittest.TestCase):
     def test_the_cli_still_calls_the_loop_with_the_same_arguments(self):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "main.py"), encoding="utf-8") as f:
             source = f.read()
-        self.assertIn("run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH)", source)
+        self.assertIn("run_agent_loop(raw_text, model_id=model_id, vault_path=OBSIDIAN_VAULT_PATH, conversation=conversation)", source)
 
 
 if __name__ == "__main__":

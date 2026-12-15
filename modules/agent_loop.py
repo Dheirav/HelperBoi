@@ -69,10 +69,13 @@ def _build_model(model_id, goal):
 
 
 def run_agent_loop(user_goal, max_iterations=MAX_STEPS, model_id=None, vault_path=None, broker=None,
-                   model=None, time_limit=TIME_LIMIT, clock=time.monotonic):
+                   model=None, time_limit=TIME_LIMIT, clock=time.monotonic, conversation=None):
     """
     Let the model call tools until it answers, within a step and a time limit.
     `model` is anything with reply(history, tools), for tests; by default it is the Ollama client.
+    `conversation` (modules/conversation.py) carries earlier requests and answers in front of this one, and takes this
+    one when the model answers it. Without it, or on the first request of a session, the first message is the request
+    alone, as in the evaluation.
     Returns: the final answer string, or a sentence saying why the loop stopped.
     """
     import sys
@@ -92,7 +95,7 @@ def run_agent_loop(user_goal, max_iterations=MAX_STEPS, model_id=None, vault_pat
             return f"Agent loop halted: {e}"
 
     tools = broker.registry.export_schemas()
-    history = [{"role": "user", "content": user_goal}]
+    history = (conversation.messages() if conversation is not None else []) + [{"role": "user", "content": user_goal}]
     print(f"\n[AGENT] [HelperBoi Loop Started]: \"{user_goal}\"")
     started = clock()
     last = None
@@ -121,6 +124,8 @@ def run_agent_loop(user_goal, max_iterations=MAX_STEPS, model_id=None, vault_pat
         print(f"\n--- [Step {i}] ---")
         if reply.tool is None:
             answer = reply.text if reply.text else "(the model gave no answer)"
+            if conversation is not None and reply.text:
+                conversation.remember(user_goal, reply.text)       # only what the model said, never a harness sentence
             return answer
 
         print(f"{reply.tool} {reply.args}")
