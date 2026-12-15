@@ -198,8 +198,10 @@ class Routing(Served):
 
     def test_the_time_for_the_embedding_call_is_in_the_result(self):
         r = self.router()
-        self.fake.delay = 0.05
-        self.assertGreaterEqual(r.route("a file").seconds, 0.05)
+        self.fake.delay = 0.2
+        # Some slack, because the Windows clock can move in steps of about 16 ms: CI measured 0.046 s for a
+        # 0.05 s wait. The delay is long enough that a time which left the call out would still be far below.
+        self.assertGreaterEqual(r.route("a file").seconds, 0.15)
 
 
 class WithTheRealSkills(Served):
