@@ -1,4 +1,6 @@
-# Evaluation, version 3 (design, not frozen)
+# Evaluation, version 3
+
+Frozen at: commit 2aed178, 2026-12-15. The content of this file and of eval/tasks.v3.json is the one in that commit. The commit that records the freeze changes only this line and the words "(design, not frozen)" in the title. Check with: `git diff 2aed178 HEAD -- docs/EVAL-V3.md eval/tasks.v3.json` (this line and the title). After this line is written nothing in these two files is edited, and a change means a version 4. The tool descriptions this version tests (`path_schema()` in `modules/toolreg.py`) were committed in `a155d07` and are not in either file, so every run's meta records the commit it ran at.
 
 Status: written 11 Dec 2026, after the four-condition run of version 2 (`docs/RESULTS-M3.md`) and the path-example diagnostic (`docs/M3-D-GAP.md`), and before anything is built or run. Version 1 (`docs/EVAL.md`, `eval/tasks.json`) and version 2 (`docs/EVAL-V2.md`, `eval/tasks.v2.json`) are frozen and are not edited. This file says only what would differ. Everything it does not mention is version 2, which is version 1 apart from what `docs/EVAL-V2.md` lists. It becomes frozen only when a commit hash is written on a line here, as for version 2, and nothing is run before that.
 
